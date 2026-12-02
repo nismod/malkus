@@ -19,7 +19,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from malkus import RegularGrid, TrackSet, compute_footprints, compute_winds
+from malkus import RegularGrid, TrackSet, compute_winds
 from malkus.wind.interpolate import interpolate_track
 
 
@@ -106,7 +106,7 @@ def main() -> None:
                 n_samples = len(
                     interpolate_track(track, spacing_factor=method)
                 )
-            field = compute_footprints(winds).data.max_wind_speed_ms.values[0]
+            field = winds.data.max_wind_speed_ms.values[0]
             fields[(storm_name, method_name)] = (field, n_samples)
 
     vmax = max(float(field.max()) for field, _ in fields.values())

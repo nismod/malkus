@@ -37,7 +37,6 @@ from malkus import (
     TrackSet,
     TrackSource,
     WindLevel,
-    compute_footprints,
     compute_winds,
     initialize_wind_fields,
     initialize_wind_footprints,
@@ -56,21 +55,27 @@ surface_roughness = SurfaceRoughness(
     mapping_path="roughness.csv",
     gradient_height_m=18.0,  # existing default; calibration will be added later
 )
-wind_timesteps = compute_winds(
+wind_timesteps = initialize_wind_fields("wind-timesteps.zarr", trackset, grid)
+wind_footprints = compute_winds(
     trackset,
     grid,
     interpolation_frequency="30min",
     surf_to_grad=0.9,
     downscaling=surface_roughness,
-    output=initialize_wind_fields("wind-timesteps.zarr", trackset, grid),
+    output=initialize_wind_footprints("footprints.zarr", trackset, grid),
+    timestep_output=wind_timesteps,  # optional: save vectors while computing maxima
 )
 ```
 
-`compute_winds` returns a `WindFieldSet` containing final surface vectors at
-each interpolated timestep. `wind_timesteps.data` describes the event catalogue;
-`wind_timesteps.get_event(event_id)` returns an xarray Dataset with
-`u_east_ms` and `v_north_ms` on `(time, lat, lon)`. Each event retains its own
-UTC time axis. Omit `output` to keep the fields in memory instead of Zarr.
+`compute_winds` returns a `WindFootprintSet` with the maximum instantaneous
+speed at each cell, `max_time(hypot(u_east_ms, v_north_ms))`. Omit `output` to
+return footprints in memory. Omit `timestep_output` to compute footprints
+without saving vectors.
+
+`WindFieldSet` is disk-backed only. `wind_timesteps.data` describes its event
+catalogue; `wind_timesteps.get_event(event_id)` returns an xarray Dataset with
+`u_east_ms` and `v_north_ms` on `(time, lat, lon)`. Each event has its own UTC
+time axis.
 
 Holland (1980) takes gradient-level vmax and produces gradient winds. The ratio
 `surf_to_grad = Vsurface / Vgradient` defaults to 0.9, so surface vmax is divided
@@ -85,22 +90,10 @@ Custom profiles must declare their native level with
 `WindProfile(evaluator, WindLevel.SURFACE)` or `WindLevel.GRADIENT`. Direct
 `holland_1980(...)` calls still take and return gradient quantities.
 
-Compute event footprints in a separate step. Each cell stores the maximum
-instantaneous speed, `max_time(hypot(u_east_ms, v_north_ms))`:
+The wind calculation streams one timestep at a time, updating a running
+maximum and optionally writing vectors in the same pass. Saved timesteps can
+also be reduced later with `compute_footprints(WindFieldSet.open(path))`.
 
-```python
-footprints_store = initialize_wind_footprints(
-    "footprints.zarr",
-    trackset,
-    grid,
-)
-wind_footprints = compute_footprints(
-    wind_timesteps,
-    output=footprints_store,
-)
-```
-
-Persisted calculations and footprint reductions process one timestep at a time.
 Wind-evaluation failures are logged with the event ID, timestamp and error, and
 both vector components are set to zero for the affected timestep. Subsequent
 timesteps and events continue, and these zero-filled slices can be reduced to
@@ -110,8 +103,9 @@ Timestep stores use one Zarr group per event; incomplete events cannot be reduce
 to footprints. Existing stores can be reopened with `WindFieldSet.open(path)`.
 Initialize timestep stores at new paths; completed events cannot be overwritten.
 To resume an interrupted calculation, reopen its timestep store and pass it as
-`output` with `resume=True`; calculation settings must match. The catalogue
-script resumes matching timestep stores automatically.
+`timestep_output` with `resume=True`; calculation settings must match. Existing
+footprints can similarly be reopened with `WindFootprintSet.open(path)` and
+passed as `output`. The catalogue script resumes matching stores automatically.
 
 And lastly, find the annual maxima and produce wind speed exceedance maps for
 given return periods. These can be written to disk as Zarr and/or sets of
@@ -127,8 +121,8 @@ rp_maps.write_geotiffs("rp-maps")
 ```
 
 For a complete example, see [`scripts/trackset_to_rp_maps.py`](scripts/trackset_to_rp_maps.py).
-It requires separate `--wind-timesteps` and `--wind-fields` paths for vectors and
-footprints. The shell runners also accept `--input-wind-level`, `--surf-to-grad`,
+It requires `--wind-fields` for footprints. Add `--wind-timesteps` with a separate
+path to also save vectors. The shell runners also accept `--input-wind-level`, `--surf-to-grad`,
 and `--gradient-height-m`; the bulk runner exposes these as `INPUT_WIND_LEVEL`,
 `SURF_TO_GRAD`, and `GRADIENT_HEIGHT_M` environment variables.
 
@@ -168,7 +162,7 @@ Run `scripts/run_historic.sh --help` for the other options.
 Run the test suite with:
 
 ```bash
-pixi run python -m pytest -q
+pixi run python -m pytest -q tests
 ```
 
 The project supports Python 3.12 and newer.

@@ -11,17 +11,19 @@ are internal implementation details.
 
 ## 1. Architecture and data flow
 
-The main calculation has three successive products: timestep wind vectors,
-event maximum-speed footprints, and return-period maps.
+The wind calculation accumulates event maximum-speed footprints and optionally
+saves timestep vectors during the same pass. Footprints then supply return-period
+maps.
 
 ~~~mermaid
 flowchart LR
     T["TrackSet"] --> C["compute_winds"]
     G["RegularGrid"] --> C
     P["WindProfile and downscaling"] --> C
-    C --> V["WindFieldSet"]
+    C --> E["WindFootprintSet"]
+    C -. optional storage .-> V["WindFieldSet: Zarr"]
     V --> F["compute_footprints"]
-    F --> E["WindFootprintSet"]
+    F --> E
     E --> R["return_period_maps"]
     R --> M["ReturnPeriodMapSet"]
     M --> X["Zarr and GeoTIFF"]
@@ -34,7 +36,7 @@ flowchart LR
 | `RegularGrid` | One-dimensional latitude and longitude arrays | Define cell centres, array order and evaluation points |
 | `WindProfile` | Callable evaluator and native wind level | Describe how to evaluate a radial vortex profile |
 | `SurfaceRoughness` | Land-cover and mapping paths, reference heights | Produce a static grid of rotational-wind scale factors |
-| `WindFieldSet` | Per-event `(time, lat, lon)` vector datasets | Store final surface winds at each timestep |
+| `WindFieldSet` | Per-event `(time, lat, lon)` vector datasets | Store final surface winds at each timestep on disk |
 | `WindFootprintSet` | `(event, lat, lon)` scalar dataset | Store each event's maximum instantaneous wind speed |
 | `ReturnPeriodMapSet` | `(return_period, lat, lon)` scalar DataArray | Hold empirical hazard maps and export GeoTIFFs |
 
@@ -142,14 +144,12 @@ ellipsoidal geodesics.
   it samples at a fixed temporal frequency, defaulting to `"1h"`. With a
   positive spacing factor, it calls `_interpolate_track_by_distance` and samples
   approximately at that fraction of the local radius to maximum winds.
-- `derive_track_motion` adds translation heading, speed and signed speed
-  acceleration. The final observation repeats the preceding segment's heading
-  and speed.
+- `derive_track_motion` adds translation heading and speed. The final observation
+  repeats the preceding segment's heading and speed. Single-observation storms
+  have zero heading and speed.
 
-`_prepare_track_for_wind_evaluation` in the fields module combines these
-operations, handles single-observation storms as stationary, and adds wind-level
-and motion diagnostics. The interpolation details and approximations are
-described in [method.md](method.md).
+The event worker calls these functions in sequence. The interpolation details
+and approximations are described in [method.md](method.md).
 
 ### WindProfile and evaluate_at_points
 
@@ -215,8 +215,8 @@ in the roughness module.
 ### WindFieldSet
 
 [fields.py](../src/malkus/hazard/fields.py) owns the timestep calculation and
-`WindFieldSet` container. Each collection is backed either by an in-memory
-catalogue plus event datasets, or by a Zarr path.
+`WindFieldSet` container. Each collection is backed by a Zarr path; timestep
+cubes are never retained in memory.
 
 Its two access patterns serve different purposes:
 
@@ -230,7 +230,7 @@ which accommodates different durations and adaptive sampling. `get_event`
 validates the event's variable dimensions, surface/earth-relative conventions,
 increasing timestamps and agreement with the catalogue grid.
 
-`event_ids`, `grid`, `is_persisted` and `complete` provide common queries.
+`event_ids`, `grid` and `complete` provide common queries.
 `require_complete()` rejects unfinished collections, and `get_event` rejects
 an unfinished individual event. `WindFieldSet.open(path)` opens a persisted
 catalogue without reading all of its wind arrays.
@@ -239,20 +239,25 @@ layout and prevents scalar footprint stores from being opened as timestep fields
 
 ### compute_winds and its helpers
 
-`compute_winds(trackset, grid, ...)` is the main orchestration function. It
-resolves conventions, validates global settings and factors, checks output-store
-compatibility, and assembles provenance before scheduling events.
+`compute_winds(trackset, grid, ...)` returns a `WindFootprintSet`. It resolves
+conventions, validates settings and factors, and checks destination provenance.
+`output` optionally selects a persisted footprint destination; otherwise the
+returned footprints are in memory. `timestep_output` optionally selects an
+initialized `WindFieldSet` for saving vectors during the same calculation.
+`_prepare_output` checks either destination's grid, event years, completed flags
+and provenance, including when processing a subset of the catalogue.
 
 The internal call sequence is:
 
 ~~~text
 compute_winds
-  _event_results                         batch events; optionally spawn workers
-    _compute_event_batch                 process each event in a batch
-      _prepare_track_for_wind_evaluation  interpolate, derive motion and QC
-      _compute_event_vectors             allocate arrays or prepare an event group
-        _iter_surface_vectors            evaluate and yield each timestep's u, v
-          evaluate_at_points             perform the numerical wind calculation
+  map / ProcessPoolExecutor.map
+    _compute_event
+      interpolate_track + derive_track_motion
+      _iter_surface_vectors              yield each timestep's u, v
+        evaluate_at_points               perform the numerical calculation
+      optional vector writes + running maximum
+      optional footprint write
 ~~~
 
 `_iter_surface_vectors` finds grid points within `evaluation_radius_m`, resolves
@@ -260,11 +265,10 @@ environmental pressure, converts kilometres and hPa to SI units, and supplies
 point-specific roughness factors to the evaluator. Points outside the evaluation
 radius retain zero vectors. Its default cutoff is 1,000 km.
 
-With `n_workers=1`, batches run in the calling process. Larger values use a
-`ProcessPoolExecutor` with the `spawn` context. Parallelism is across event
-batches, not across grid cells or timesteps. The parent records completion after
-successful worker results return. `batch_size` controls the number of events per
-job and defaults to 32.
+With `n_workers=1`, events run through Python's `map` in the calling process.
+Larger values use `ProcessPoolExecutor.map` with the `spawn` context and
+`chunksize=batch_size` (default 32). Each worker processes complete events.
+The parent records completion after successful worker results return.
 
 For application scripts using multiprocessing, put the orchestration call
 behind `if __name__ == "__main__":`. Custom profile functions passed to workers
@@ -303,9 +307,10 @@ Wind components use float32, with chunks of one timestep and spatial tiles of
 at most 256 by 256 cells. Completion flags have separate event chunks. This lets
 workers write separate event groups independently.
 
-Persisted generation holds timestep-sized wind arrays per active event.
-In-memory generation allocates whole event cubes and retains the results for
-the collection. Both modes store the full spatial grid for each timestep,
+Generation holds timestep-sized vector arrays and one running maximum per active
+event. There are no whole event time cubes. Without a footprint destination, the
+parent retains one footprint per event; with a destination, workers write those
+footprints directly. Optional timestep storage writes the full spatial grid,
 including zeros outside the evaluation radius.
 
 ### Failure handling, provenance and resuming
@@ -321,8 +326,11 @@ propagate. A storage failure leaves the event incomplete, so a partly written
 event is not exposed as a completed field.
 
 By default, calculating an already completed requested event raises.
-With `resume=True` and a persisted output store, completed events are skipped
-and incomplete groups are regenerated. Completion describes successful
+With `resume=True`, completed products are reused and incomplete event groups
+are regenerated. If timesteps are already complete but a footprint is missing,
+`_maximum_wind` reduces the saved vectors without reevaluating winds. If a
+footprint is complete but its requested timesteps are missing, those timesteps
+are generated. When both products are complete the event is skipped. Completion describes successful
 storage, including any zero-filled evaluation failures; resume does not retry
 those failures inside a completed event.
 
@@ -331,18 +339,6 @@ profile name and level, conversion factor, interpolation settings, evaluation
 radius and downscaling settings. A SHA-256 digest of the actual scale-factor
 array detects changed factors even when the callable type is unchanged.
 Conflicting settings are rejected before new event writes.
-
-### Optional quality-control output
-
-`interpolated_tracks_path` requests a Parquet table of prepared observations;
-`storm_qc_path` requests event summaries. `_write_qc_outputs` and
-`_storm_qc_summary` handle these outputs.
-
-The tables distinguish input and profile levels and record the surface maximum,
-surface rotational maximum, native profile maximum, advection magnitude,
-advection-to-rotation ratio, nonpositive-rotation flag, and motion diagnostics.
-Geometry is omitted. When resuming, requested QC for reused events is prepared
-again without recalculating their wind arrays.
 
 ## 5. Event footprints and return-period maps
 
@@ -355,9 +351,11 @@ A `WindFootprintSet` wraps an xarray Dataset or a Zarr path. Its dataset has:
 - `computed(event)`;
 - event IDs, `year(event)`, grid coordinates and calculation metadata.
 
-`compute_footprints(fields, output=None)` requires a complete `WindFieldSet`.
+`compute_winds` normally generates footprints directly. To derive footprints
+from an existing timestep store, `compute_footprints(fields, output=None)`
+requires a complete `WindFieldSet`.
 For each event it reads one timestep at a time, forms `hypot(u, v)`, and updates
-a running maximum. It returns an in-memory collection or writes to an initialized
+a running maximum using `_maximum_wind`. It returns an in-memory collection or writes to an initialized
 `WindFootprintSet`. It does not independently maximize u and v.
 
 For persisted output, event IDs, years and grid must match the input collection,
@@ -412,7 +410,7 @@ This example uses fresh output-store paths and hourly IBTrACS sampling:
 ~~~python
 from malkus import (
     RegularGrid, SurfaceRoughness, TrackSet, TrackSource,
-    compute_footprints, compute_winds,
+    compute_winds,
     initialize_wind_fields, initialize_wind_footprints, return_period_maps,
 )
 
@@ -429,22 +427,19 @@ roughness = SurfaceRoughness(
     "data/in/land_cover/glob_cover_2009/GLOBCOVER_L4_200901_200912_V2.3.tif",
     "data/in/land_cover/land_cover_to_surface_roughness.csv",
 )
-fields = compute_winds(
+footprints = compute_winds(
     tracks, grid,
     interpolation_frequency="1h",
     downscaling=roughness,
-    output=initialize_wind_fields("wind-timesteps.zarr", tracks, grid),
-)
-footprints = compute_footprints(
-    fields,
     output=initialize_wind_footprints("footprints.zarr", tracks, grid),
+    timestep_output=initialize_wind_fields("wind-timesteps.zarr", tracks, grid),
 )
 maps = return_period_maps(footprints, [5, 10, 20], output="rp-maps.zarr")
 maps.write_geotiffs("rp-geotiffs")
 ~~~
 
 To resume field generation, use
-`WindFieldSet.open("wind-timesteps.zarr")` as `output` and set `resume=True`
+`WindFieldSet.open("wind-timesteps.zarr")` as `timestep_output` and set `resume=True`
 instead of calling the timestep initializer again.
 
 ## 7. Command-line workflows and plotting
@@ -454,7 +449,7 @@ catalogue metadata. Run the shell runners from the repository root.
 
 | Entry point | Responsibility |
 |---|---|
-| [trackset_to_rp_maps.py](../scripts/trackset_to_rp_maps.py) | Load/filter tracks, create or resume timestep fields, reduce footprints, calculate maps and export GeoTIFFs |
+| [trackset_to_rp_maps.py](../scripts/trackset_to_rp_maps.py) | Load/filter tracks, compute footprints with optional timestep storage, calculate maps and export GeoTIFFs |
 | [run_historic.sh](../scripts/run_historic.sh) | Run IBTrACS with temporal interpolation, then generate track plots and an accumulation animation |
 | [run_trackset.sh](../scripts/run_trackset.sh) | Run a canonical trackset using spatial interpolation, then generate the same plotting products |
 | [run_all_tracksets.sh](../scripts/run_all_tracksets.sh) | Discover canonical catalogues, invoke the per-trackset runner, and pool contemporary/future maps |
@@ -466,8 +461,9 @@ catalogue metadata. Run the shell runners from the repository root.
 | [plot_adaptive_interpolation_demo.py](../scripts/plot_adaptive_interpolation_demo.py) | Compare footprints under different temporal and spatial sampling choices |
 
 The Python pipeline exposes mutually exclusive `--interp-temp-freq` and
-`--interp-dist-factor` options. `--wind-timesteps` points to the vector store;
-`--wind-fields` points to the scalar footprint store.
+`--interp-dist-factor` options. `--wind-fields` points to the scalar footprint
+store; optional `--wind-timesteps` also saves vectors. The shell runners save
+both products by default.
 
 `run_historic.sh` defaults to the global epoch-2020 IBTrACS catalogue, hourly
 sampling, a 0.05-degree grid, and return periods of 5, 10 and 20 years. It writes

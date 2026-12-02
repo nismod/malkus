@@ -1,5 +1,4 @@
 import numpy as np
-import pandas as pd
 import pytest
 import xarray as xr
 import zarr
@@ -22,9 +21,10 @@ def test_timestep_roundtrip_has_independent_time_axes(tmp_path, multi_trackset, 
     # Retain a different number of observations for the second event.
     tracks = trackset.tracks.drop(trackset.tracks.index[-1])
     trackset = trackset._with_tracks(tracks)
-    expected = compute_winds(trackset, grid, interpolation_spacing_factor=0.5)
+    expected = initialize_wind_fields(tmp_path / "serial.zarr", trackset, grid)
+    baseline = compute_winds(trackset, grid, timestep_output=expected, interpolation_spacing_factor=0.5)
     store = initialize_wind_fields(tmp_path / "vectors.zarr", trackset, grid)
-    compute_winds(trackset, grid, output=store, interpolation_spacing_factor=0.5, n_workers=2, batch_size=1)
+    compute_winds(trackset, grid, timestep_output=store, interpolation_spacing_factor=0.5, n_workers=2, batch_size=1)
     reopened = WindFieldSet.open(store.path)
     assert reopened.complete
     assert reopened.event_ids.tolist() == ["storm-1", "storm-2"]
@@ -42,19 +42,21 @@ def test_timestep_roundtrip_has_independent_time_axes(tmp_path, multi_trackset, 
         sizes.append(event.sizes["time"])
     assert sizes[0] > sizes[1]
     footprints = compute_footprints(reopened)
+    xr.testing.assert_allclose(footprints.data, baseline.data)
     maps = return_period_maps(footprints, [2])
     assert maps.data.attrs["wind_level"] == "surface"
     assert maps.data.attrs["profile_wind_level"] == "gradient"
 
 
 def test_footprint_uses_maximum_instantaneous_magnitude(multi_trackset, grid, tmp_path):
-    fields = compute_winds(multi_trackset(), grid)
-    for event in fields.events.values():
-        event.u_east_ms.values[:] = 0
-        event.v_north_ms.values[:] = 0
-        event.u_east_ms.values[0] = -3
-        event.v_north_ms.values[0] = 4
-        event.u_east_ms.values[1] = 6
+    fields = initialize_wind_fields(tmp_path / "vectors.zarr", multi_trackset(), grid)
+    compute_winds(multi_trackset(), grid, timestep_output=fields)
+    for event in zarr.open_group(fields.path, mode="r+")["events"].values():
+        event["u_east_ms"][:] = 0
+        event["v_north_ms"][:] = 0
+        event["u_east_ms"][0] = -3
+        event["v_north_ms"][0] = 4
+        event["u_east_ms"][1] = 6
     footprints = compute_footprints(fields)
     np.testing.assert_allclose(footprints.data.max_wind_speed_ms, 6)
     output = initialize_wind_footprints(tmp_path / "footprints.zarr", multi_trackset(), grid)
@@ -78,13 +80,13 @@ def test_incomplete_storage_failures_can_be_retried(tmp_path, track_frame, grid,
     with monkeypatch.context() as patch:
         patch.setattr(zarr.Array, "__setitem__", failing_write)
         with pytest.raises(OSError, match="storage write failed"):
-            compute_winds(tracks, grid, output=store)
+            compute_winds(tracks, grid, timestep_output=store)
     assert not store.complete
     with pytest.raises(ValueError, match="incomplete"):
         compute_footprints(store)
     with pytest.raises(ValueError, match="incomplete"):
         store.get_event("storm-1")
-    compute_winds(tracks, grid, output=store)
+    compute_winds(tracks, grid, timestep_output=store)
     assert store.complete
     assert np.isfinite(store.get_event("storm-1").u_east_ms).all()
 
@@ -103,20 +105,28 @@ def test_invalid_pressure_zeros_timestep_and_continues(
     )
     workers = 2 if output_mode == "parallel_zarr" else 1
     fields = compute_winds(
-        tracks, grid, output=output, interpolation_frequency="3h",
+        tracks, grid, timestep_output=output, interpolation_frequency="3h",
         n_workers=workers, batch_size=1,
     )
     assert fields.complete
-    event = fields.get_event("storm-1")
-    for variable in ("u_east_ms", "v_north_ms"):
-        np.testing.assert_array_equal(event[variable].isel(time=0), np.zeros(grid.shape))
-    assert float(np.hypot(event.u_east_ms.isel(time=1), event.v_north_ms.isel(time=1)).max()) > 0
+    normal_tracks = TrackSet(original, source="ibtracs")
+    normal_store = initialize_wind_fields(tmp_path / "normal.zarr", normal_tracks, grid)
     expected = compute_winds(
-        TrackSet(original, source="ibtracs"), grid, interpolation_frequency="3h",
+        normal_tracks, grid, timestep_output=normal_store, interpolation_frequency="3h",
     )
-    xr.testing.assert_allclose(event.isel(time=slice(1, None)), expected.get_event("storm-1").isel(time=slice(1, None)))
-    xr.testing.assert_allclose(fields.get_event("storm-2"), expected.get_event("storm-2"))
-    assert compute_footprints(fields).complete
+    xr.testing.assert_allclose(
+        fields.data.sel(event="storm-2"), expected.data.sel(event="storm-2"),
+    )
+    if output is not None:
+        event = output.get_event("storm-1")
+        for variable in ("u_east_ms", "v_north_ms"):
+            np.testing.assert_array_equal(event[variable].isel(time=0), np.zeros(grid.shape))
+        assert float(np.hypot(event.u_east_ms.isel(time=1), event.v_north_ms.isel(time=1)).max()) > 0
+        xr.testing.assert_allclose(
+            event.isel(time=slice(1, None)),
+            normal_store.get_event("storm-1").isel(time=slice(1, None)),
+        )
+        xr.testing.assert_allclose(compute_footprints(output).data, fields.data)
     if workers == 1:
         assert "storm-1" in caplog.text
         assert "2000-01-01 00:00:00+00:00" in caplog.text
@@ -125,7 +135,7 @@ def test_invalid_pressure_zeros_timestep_and_continues(
 
 @pytest.mark.parametrize("failure", ["exception", "nonfinite", "partial_assignment"])
 def test_any_evaluation_failure_zeros_both_components_of_only_that_timestep(
-    track_frame, grid, monkeypatch, caplog, failure,
+    tmp_path, track_frame, grid, monkeypatch, caplog, failure,
 ):
     evaluate = fields_module.evaluate_at_points
 
@@ -140,7 +150,9 @@ def test_any_evaluation_failure_zeros_both_components_of_only_that_timestep(
         return evaluate(lons, lats, **kwargs)
 
     monkeypatch.setattr(fields_module, "evaluate_at_points", faulty_evaluation)
-    fields = compute_winds(TrackSet(track_frame(), source="ibtracs"), grid, interpolation_frequency="3h")
+    tracks = TrackSet(track_frame(), source="ibtracs")
+    fields = initialize_wind_fields(tmp_path / "vectors.zarr", tracks, grid)
+    compute_winds(tracks, grid, timestep_output=fields, interpolation_frequency="3h")
     event = fields.get_event("storm-1")
     assert fields.complete
     for variable in ("u_east_ms", "v_north_ms"):
@@ -160,12 +172,7 @@ def test_all_profile_evaluations_can_fail_without_stopping_run(multi_trackset, g
         profile=WindProfile(failing_profile, WindLevel.GRADIENT),
     )
     assert fields.complete
-    for event_id in fields.event_ids:
-        event = fields.get_event(event_id)
-        np.testing.assert_array_equal(event.u_east_ms, np.zeros(event.u_east_ms.shape))
-        np.testing.assert_array_equal(event.v_north_ms, np.zeros(event.v_north_ms.shape))
-    footprints = compute_footprints(fields)
-    np.testing.assert_array_equal(footprints.data.max_wind_speed_ms, np.zeros(footprints.data.max_wind_speed_ms.shape))
+    np.testing.assert_array_equal(fields.data.max_wind_speed_ms, np.zeros(fields.data.max_wind_speed_ms.shape))
 
 
 @pytest.mark.parametrize("changed", [
@@ -177,9 +184,9 @@ def test_partition_writes_reject_incompatible_provenance(tmp_path, multi_trackse
     store = initialize_wind_fields(tmp_path / "vectors.zarr", tracks, grid)
     first = tracks._with_tracks(tracks.get_track("storm-1"))
     second = tracks._with_tracks(tracks.get_track("storm-2"))
-    compute_winds(first, grid, output=store)
+    compute_winds(first, grid, timestep_output=store)
     with pytest.raises(ValueError, match="not requested"):
-        compute_winds(second, grid, output=store, **changed)
+        compute_winds(second, grid, timestep_output=store, **changed)
     assert not store.complete
 
 
@@ -187,7 +194,7 @@ def test_event_ids_with_path_separators_and_static_storm(tmp_path, track_frame, 
     frame = track_frame().iloc[:1].assign(track_id="storm/with spaces")
     tracks = TrackSet(frame, source="iris", wind_level=WindLevel.GRADIENT)
     store = initialize_wind_fields(tmp_path / "vectors.zarr", tracks, grid)
-    compute_winds(tracks, grid, output=store)
+    compute_winds(tracks, grid, timestep_output=store)
     event = store.get_event("storm/with spaces")
     assert event.sizes["time"] == 1
     assert float(np.hypot(event.u_east_ms, event.v_north_ms).max()) > 0
@@ -218,7 +225,7 @@ def test_invalid_downscaling_is_rejected_before_writing(tmp_path, multi_trackset
     tracks = multi_trackset()
     store = initialize_wind_fields(tmp_path / "vectors.zarr", tracks, grid)
     with pytest.raises(ValueError, match="finite and non-negative"):
-        compute_winds(tracks, grid, output=store, downscaling=lambda grid: np.full(grid.shape, factor))
+        compute_winds(tracks, grid, timestep_output=store, downscaling=lambda grid: np.full(grid.shape, factor))
     assert not store.complete
 
 
@@ -231,7 +238,7 @@ def test_surface_profile_rejects_roughness(multi_trackset, grid):
 def test_empty_catalogue_has_empty_footprints(multi_trackset, grid, tmp_path):
     tracks = multi_trackset().filter_by_minimum_max_wind_speed(120)
     store = initialize_wind_fields(tmp_path / "empty.zarr", tracks, grid)
-    compute_winds(tracks, grid, output=store)
+    compute_winds(tracks, grid, timestep_output=store)
     assert store.complete
     assert compute_footprints(store).data.sizes["event"] == 0
 
@@ -240,26 +247,33 @@ def test_resume_reuses_completed_events_and_validates_settings(tmp_path, multi_t
     tracks = multi_trackset()
     store = initialize_wind_fields(tmp_path / "vectors.zarr", tracks, grid)
     first = tracks._with_tracks(tracks.get_track("storm-1"))
-    compute_winds(first, grid, output=store)
+    compute_winds(first, grid, timestep_output=store)
     original = store.get_event("storm-1").load()
-    qc = tmp_path / "interpolated.parquet"
-    compute_winds(tracks, grid, output=store, resume=True, interpolated_tracks_path=qc)
+    output = initialize_wind_footprints(tmp_path / "footprints.zarr", tracks, grid)
+    footprints = compute_winds(tracks, grid, output=output, timestep_output=store, resume=True)
     assert store.complete
     xr.testing.assert_identical(store.get_event("storm-1"), original)
-    assert set(pd.read_parquet(qc).track_id) == {"storm-1", "storm-2"}
+    xr.testing.assert_allclose(footprints.data, compute_footprints(store).data)
+    # Both products are complete: no interpolation or evaluation is needed.
+    compute_winds(tracks, grid, output=output, timestep_output=store, resume=True)
+    # Footprints can exist before timestep output is requested.
+    extra = initialize_wind_fields(tmp_path / "extra.zarr", tracks, grid)
+    compute_winds(tracks, grid, output=output, timestep_output=extra, resume=True)
+    assert extra.complete
+    xr.testing.assert_allclose(footprints.data, compute_footprints(extra).data)
     with pytest.raises(ValueError, match="surf_to_grad"):
-        compute_winds(tracks, grid, output=store, resume=True, surf_to_grad=0.8)
+        compute_winds(tracks, grid, timestep_output=store, resume=True, surf_to_grad=0.8)
 
 
 def test_same_downscaler_type_with_changed_factors_is_rejected(tmp_path, multi_trackset, grid):
     tracks = multi_trackset()
     store = initialize_wind_fields(tmp_path / "vectors.zarr", tracks, grid)
     compute_winds(
-        tracks._with_tracks(tracks.get_track("storm-1")), grid, output=store,
+        tracks._with_tracks(tracks.get_track("storm-1")), grid, timestep_output=store,
         downscaling=lambda grid: np.full(grid.shape, 0.7),
     )
     with pytest.raises(ValueError, match="downscaling_factors_sha256"):
         compute_winds(
-            tracks._with_tracks(tracks.get_track("storm-2")), grid, output=store,
+            tracks._with_tracks(tracks.get_track("storm-2")), grid, timestep_output=store,
             downscaling=lambda grid: np.full(grid.shape, 0.8),
         )

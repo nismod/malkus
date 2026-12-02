@@ -148,12 +148,16 @@ def _interpolate_track_by_distance(
 
 
 def derive_track_motion(track: pd.DataFrame) -> pd.DataFrame:
-    """Add heading, speed, and signed speed acceleration to a track."""
+    """Add heading and translation speed; a single observation is stationary."""
 
     require_columns(track, ("time_utc", "lat", "lon"), "derive_track_motion")
-    if len(track) < 2:
-        raise ValueError("At least two observations are required to derive track motion")
+    if track.empty:
+        raise ValueError("No track data")
     result = track.copy()
+    if len(result) == 1:
+        result["translation_heading_deg"] = 0.0
+        result["translation_speed_ms"] = 0.0
+        return result
     geod = pyproj.Geod(ellps="WGS84")
     heading, _, distance_m = geod.inv(
         result["lon"].iloc[:-1].to_numpy(),
@@ -168,7 +172,4 @@ def derive_track_motion(track: pd.DataFrame) -> pd.DataFrame:
     result["translation_heading_deg"] = np.append(heading, heading[-1])
     translation_speed_ms = np.append(distance_m / seconds, distance_m[-1] / seconds[-1])
     result["translation_speed_ms"] = translation_speed_ms
-    acceleration = np.zeros(len(result), dtype=float)
-    acceleration[:-1] = np.diff(translation_speed_ms) / seconds
-    result["translation_acceleration_ms2"] = acceleration
     return result

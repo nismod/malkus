@@ -94,7 +94,7 @@ The adaptive scheme concentrates evaluations around smaller vortices and changes
 the number of saved timesteps. It is a sampling rule, not a physical adjustment
 to cyclone intensity.
 
-### 2.2 Motion and acceleration
+### 2.2 Motion
 
 For consecutive interpolated eye positions, let $d_k$ and $\psi_k$ be the
 WGS84 geodesic distance and initial forward heading. Headings are clockwise from
@@ -105,18 +105,7 @@ C_k=\frac{d_k}{t_{k+1}-t_k}.
 $$
 
 The last observation repeats the preceding segment's speed and heading. A
-single-observation event is treated as stationary, with zero heading, speed and
-acceleration.
-
-A diagnostic signed speed acceleration is also recorded:
-
-$$
-a_k=\frac{C_{k+1}-C_k}{t_{k+1}-t_k},
-\qquad a_{K-1}=0.
-$$
-
-This is the rate of change of speed, not a vector acceleration. It is used for
-quality-control output and does not modify the wind calculation.
+single-observation event is treated as stationary, with zero heading and speed.
 
 ## 3. Surface background wind and rotational maximum
 
@@ -560,12 +549,15 @@ advection is added. Applying roughness to the total vector would also scale
 the background and would implement a different model.
 See [evaluate.py](../src/malkus/wind/evaluate.py).
 
-## 7. Timesteps, footprints and quality control
+## 7. Timesteps and footprints
 
 [fields.py](../src/malkus/hazard/fields.py) implements `compute_winds`, which
-returns a `WindFieldSet`. Each event has its own UTC time axis and stores
-`u_east_ms` and `v_north_ms` on $(t,\phi,\lambda)$, as float32 surface vectors.
-Grid points represent cell centres; winds are not averaged over each cell.
+returns maximum-speed event footprints in a `WindFootprintSet`. The calculation
+streams surface vectors and updates each event's running maximum in the same
+pass. Optional `timestep_output` also saves `u_east_ms` and `v_north_ms` as
+float32 surface vectors in a disk-backed `WindFieldSet`, with a separate UTC
+time axis for each event. Grid points represent cell centres; winds are not
+averaged over each cell.
 
 Persisted Zarr output uses a separate group per event and can be written one
 timestep at a time. If wind evaluation raises an exception or produces
@@ -575,13 +567,14 @@ and error. Later timesteps and events continue, including when every wind
 evaluation in an event fails. These zero-filled slices enter footprint and
 return-period calculations in the same way as other saved samples.
 
-An event is marked complete after all timestep slices have been written,
+An event is marked complete after its requested outputs have been written,
 including any zero-filled slices substituted for failed evaluations.
 Incomplete events cannot be reduced to footprints. Resuming a store checks its
 calculation provenance, including the level conversion, interpolation settings
-and downscaling factors.
+and downscaling factors. Completed vectors can supply missing footprints through
+`compute_footprints` or `compute_winds(..., resume=True)` without reevaluation.
 
-For event $e$, [footprint.py](../src/malkus/hazard/footprint.py) computes
+For event $e$, the running maximum is
 
 $$
 \boxed{
@@ -599,22 +592,6 @@ The magnitude is formed at each timestep before taking the maximum. Maxima of
 the individual vector components generally occur at different times and cannot
 be combined to obtain this footprint. Adaptive sampling requires no duration
 weights for this maximum, although peak estimates depend on sampling resolution.
-
-Optional quality-control tables record the input and profile levels, surface
-maximum, surface advection magnitude, surface rotational maximum and native
-profile maximum. The diagnostic ratio is
-
-$$
-\chi=
-\begin{cases}
-A/V_{\mathrm{rot},s},&V_{\mathrm{rot},s}>0,\\
-+\infty,&V_{\mathrm{rot},s}\leq0.
-\end{cases}
-$$
-
-The ratio and the nonpositive-rotation flag identify cases where storm motion
-is large relative to the inferred vortex. They do not apply an additional
-physical correction.
 
 ## 8. Return-period maps and pooling
 

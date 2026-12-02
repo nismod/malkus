@@ -175,14 +175,7 @@ def compute_footprints(
     maxima = []
     for event_index, event_id in enumerate(fields.event_ids):
         event = fields.get_event(event_id)
-        maximum = np.zeros(fields.grid.shape, dtype=np.float32)
-        for timestep in range(event.sizes["time"]):
-            u = np.asarray(event["u_east_ms"].isel(time=timestep).values)
-            v = np.asarray(event["v_north_ms"].isel(time=timestep).values)
-            speed = np.hypot(u, v)
-            if not np.isfinite(speed).all():
-                raise ValueError(f"Non-finite wind vectors for event {event_id!r}")
-            np.maximum(maximum, speed, out=maximum)
+        maximum = _maximum_wind(event)
         if root is None:
             maxima.append(maximum)
         else:
@@ -195,6 +188,20 @@ def compute_footprints(
         array, fields.event_ids, source["year"].values, fields.grid,
         attrs={key: value for key, value in source.attrs.items() if key != "wind_field_format"},
     ))
+
+
+def _maximum_wind(event: xr.Dataset) -> np.ndarray:
+    """Reduce a saved event one timestep at a time."""
+
+    maximum = np.zeros((event.sizes["lat"], event.sizes["lon"]), dtype=np.float32)
+    for timestep in range(event.sizes["time"]):
+        u = event["u_east_ms"].isel(time=timestep).values
+        v = event["v_north_ms"].isel(time=timestep).values
+        speed = np.hypot(u, v)
+        if not np.isfinite(speed).all():
+            raise ValueError(f"Non-finite wind vectors for event {event.attrs.get('track_id')!r}")
+        np.maximum(maximum, speed, out=maximum)
+    return maximum
 
 
 def _event_metadata(trackset: TrackSet) -> tuple[np.ndarray, np.ndarray]:
