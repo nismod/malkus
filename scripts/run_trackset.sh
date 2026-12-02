@@ -11,6 +11,7 @@ Usage: run_trackset.sh \
   --tracks PATH --land-cover PATH --roughness-mapping PATH
 
 --return-periods accepts a comma-separated list, for example: 5,10,20,50,100.
+Optional: --input-wind-level surface|gradient --surf-to-grad 0.9 --gradient-height-m 18
 EOF
 }
 
@@ -24,6 +25,9 @@ OUTPUT_DIR=""
 TRACKS=""
 LAND_COVER=""
 ROUGHNESS_MAPPING=""
+INPUT_WIND_LEVEL="surface"
+SURF_TO_GRAD="0.9"
+GRADIENT_HEIGHT_M="18"
 
 while (($#)); do
     case "$1" in
@@ -37,6 +41,9 @@ while (($#)); do
         --tracks) TRACKS="$2"; shift 2 ;;
         --land-cover) LAND_COVER="$2"; shift 2 ;;
         --roughness-mapping) ROUGHNESS_MAPPING="$2"; shift 2 ;;
+        --input-wind-level) INPUT_WIND_LEVEL="$2"; shift 2 ;;
+        --surf-to-grad) SURF_TO_GRAD="$2"; shift 2 ;;
+        --gradient-height-m) GRADIENT_HEIGHT_M="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -70,6 +77,7 @@ fi
 # Templated output paths
 STEM="${SOURCE}_${SCENARIO}_${GCM}_${EPOCH}"
 WIND_FIELDS="$OUTPUT_DIR/wind_fields/$NAME/$STEM.zarr"
+WIND_TIMESTEPS="$OUTPUT_DIR/wind_timesteps/$NAME/$STEM.zarr"
 RP_STORE="$OUTPUT_DIR/hazard_maps/$NAME/$STEM.zarr"
 RP_GEOTIFFS="$OUTPUT_DIR/hazard_maps/$NAME/$STEM"
 TRACK_PLOTS="$OUTPUT_DIR/wind_fields/$NAME/${STEM}_track-plots"
@@ -87,6 +95,10 @@ pixi run python scripts/trackset_to_rp_maps.py \
     --gcm "$GCM" \
     --epoch "$EPOCH" \
     --wind-fields "$WIND_FIELDS" \
+    --wind-timesteps "$WIND_TIMESTEPS" \
+    --input-wind-level "$INPUT_WIND_LEVEL" \
+    --surf-to-grad "$SURF_TO_GRAD" \
+    --gradient-height-m "$GRADIENT_HEIGHT_M" \
     --rp-maps "$RP_STORE" \
     --rp-geotiffs "$RP_GEOTIFFS" \
     --interp-dist-factor "$INTERP_DIST_FACTOR" \

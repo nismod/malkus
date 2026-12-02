@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import logging
+import math
 from pathlib import Path
 
 from malkus import (
@@ -12,8 +13,11 @@ from malkus import (
     SurfaceRoughness,
     TrackSet,
     TrackSource,
+    WindFieldSet,
+    WindLevel,
+    compute_footprints,
     compute_winds,
-    downscale_winds,
+    initialize_wind_fields,
     initialize_wind_footprints,
     return_period_maps,
 )
@@ -31,6 +35,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--epoch", type=int, required=True, help="Simulation epoch")
     parser.add_argument("--return-periods", nargs="+", type=float, required=True, help="Positive unique return periods in years")
     parser.add_argument("--wind-fields", type=Path, required=True, help="Output wind-footprint Zarr store")
+    parser.add_argument("--wind-timesteps", type=Path, required=True, help="Output surface-vector timestep Zarr store")
+    parser.add_argument("--input-wind-level", choices=[level.value for level in WindLevel], default="surface")
+    parser.add_argument("--surf-to-grad", type=float, default=0.9, help="Vsurface / Vgradient (default: 0.9)")
+    parser.add_argument("--gradient-height-m", type=float, default=18.0, help="Uncalibrated gradient height (default: 18 m)")
     parser.add_argument("--rp-maps", type=Path, required=True, help="Output return-period-map Zarr store")
     parser.add_argument("--rp-geotiffs", type=Path, required=True, help="Output GeoTIFF directory")
     parser.add_argument("--interpolated-tracks", type=Path, help="Optional interpolated-track Parquet output")
@@ -47,6 +55,13 @@ def _build_parser() -> argparse.ArgumentParser:
 def _parse_args() -> argparse.Namespace:
     parser = _build_parser()
     args = parser.parse_args()
+    if not math.isfinite(args.surf_to_grad) or not 0 < args.surf_to_grad <= 1:
+        parser.error("surf-to-grad must be finite and in (0, 1]")
+    if not math.isfinite(args.gradient_height_m) or args.gradient_height_m <= 0:
+        parser.error("gradient-height-m must be finite and positive")
+    output_paths = (args.wind_timesteps, args.wind_fields, args.rp_maps)
+    if len({path.resolve() for path in output_paths}) != len(output_paths):
+        parser.error("wind-timesteps, wind-fields, and rp-maps must use different paths")
     if args.search_radius_deg <= 0 or args.grid_resolution_deg <= 0:
         parser.error("search-radius-deg and grid-resolution-deg must be positive")
     if args.max_cpus < 1 or args.batch_size < 1:
@@ -83,12 +98,13 @@ def main() -> None:
         args.tracks,
         metadata={"scenario": args.scenario, "gcm": args.gcm, "epoch": args.epoch},
         source=TrackSource(args.source),
+        wind_level=WindLevel(args.input_wind_level),
         bbox=bbox,
         search_radius_deg=args.search_radius_deg,
     )
     logging.info(trackset)
 
-    for path in (args.wind_fields, args.rp_maps, args.interpolated_tracks, args.storm_qc):
+    for path in (args.wind_timesteps, args.wind_fields, args.rp_maps, args.interpolated_tracks, args.storm_qc):
         if path is not None:
             _ensure_parent(path)
     args.rp_geotiffs.mkdir(parents=True, exist_ok=True)
@@ -102,25 +118,27 @@ def main() -> None:
         storm_qc_path=args.storm_qc,
         n_workers=args.max_cpus,
         batch_size=args.batch_size,
+        surf_to_grad=args.surf_to_grad,
     )
-    if args.land_cover is None:
-        wind_fields = compute_winds(
-            trackset,
-            grid,
-            output=initialize_wind_footprints(args.wind_fields, trackset, grid),
-            **compute_kwargs,
-        )
-    else:
-        computed = compute_winds(trackset, grid, **compute_kwargs)
-        logging.info("Downscaling wind fields")
-        wind_fields = downscale_winds(
-            computed,
-            method=SurfaceRoughness(
-                land_cover_path=args.land_cover,
-                mapping_path=args.roughness_mapping,
-            ),
-            output=initialize_wind_footprints(args.wind_fields, trackset, grid),
-        )
+    downscaling = None if args.land_cover is None else SurfaceRoughness(
+        land_cover_path=args.land_cover,
+        mapping_path=args.roughness_mapping,
+        gradient_height_m=args.gradient_height_m,
+    )
+    wind_timesteps = compute_winds(
+        trackset, grid, downscaling=downscaling,
+        output=(
+            WindFieldSet.open(args.wind_timesteps) if args.wind_timesteps.exists()
+            else initialize_wind_fields(args.wind_timesteps, trackset, grid)
+        ),
+        resume=True,
+        **compute_kwargs,
+    )
+    logging.info("Computing maximum-speed footprints")
+    wind_fields = compute_footprints(
+        wind_timesteps,
+        output=initialize_wind_footprints(args.wind_fields, trackset, grid),
+    )
 
     logging.info("Computing return-period maps")
     maps = return_period_maps(wind_fields, args.return_periods, output=args.rp_maps)

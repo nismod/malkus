@@ -13,13 +13,11 @@ from malkus import (
     WindFootprintSet,
     WindSpeedReference,
     compute_winds,
-    downscale_winds,
+    compute_footprints,
+    initialize_wind_fields,
     initialize_wind_footprints,
 )
-from malkus.hazard.footprint import (
-    _compute_event_footprint,
-    _prepare_track_for_wind_evaluation,
-)
+from malkus.hazard.fields import _prepare_track_for_wind_evaluation
 
 
 def test_prepared_track_records_fast_motion_qc_and_terminal_acceleration(
@@ -42,7 +40,8 @@ def test_internal_event_footprint_is_grid_shaped_and_nonzero(
     track_frame: Callable[[], pd.DataFrame],
 ):
     grid = RegularGrid.from_bbox((119.5, 9.5, 121.0, 11.0), 0.1)
-    footprint = _compute_event_footprint(track_frame(), grid)
+    trackset = TrackSet(track_frame(), source="iris")
+    footprint = compute_footprints(compute_winds(trackset, grid)).data.max_wind_speed_ms.values[0]
     assert footprint.shape == grid.shape
     assert footprint.dtype == np.float32
     assert footprint.max() > 0
@@ -53,9 +52,9 @@ def test_wind_catalogue_has_event_and_year_coordinates(
     multi_trackset: Callable[[], TrackSet],
 ):
     grid = RegularGrid.from_bbox((119.5, 9.5, 121.0, 11.0), 0.25)
-    footprints = compute_winds(multi_trackset(), grid)
+    footprints = compute_footprints(compute_winds(multi_trackset(), grid))
     assert isinstance(footprints, WindFootprintSet)
-    assert "wind_level" not in footprints.data.attrs
+    assert footprints.data.attrs["wind_level"] == "surface"
     assert footprints.complete
     assert footprints.data.max_wind_speed_ms.shape == (2, *grid.shape)
     assert footprints.event_ids.tolist() == ["storm-1", "storm-2"]
@@ -74,7 +73,7 @@ def test_parallel_winds_match_serial_winds(multi_trackset: Callable[[], TrackSet
 
     assert parallel.event_ids.tolist() == serial.event_ids.tolist()
     np.testing.assert_allclose(
-        parallel.data.max_wind_speed_ms, serial.data.max_wind_speed_ms
+        compute_footprints(parallel).data.max_wind_speed_ms, compute_footprints(serial).data.max_wind_speed_ms
     )
 
 
@@ -126,7 +125,7 @@ def test_partitioned_wind_fields_match_in_memory_and_reject_rewrites(
     trackset = multi_trackset()
     grid = RegularGrid.from_bbox((119.5, 9.5, 121.0, 11.0), 0.25)
     expected = compute_winds(trackset, grid)
-    store = initialize_wind_footprints(tmp_path / "winds.zarr", trackset, grid)
+    store = initialize_wind_fields(tmp_path / "winds.zarr", trackset, grid)
     first = trackset._with_tracks(
         trackset.tracks.loc[trackset.tracks.track_id == "storm-1"]
     )
@@ -138,11 +137,11 @@ def test_partitioned_wind_fields_match_in_memory_and_reject_rewrites(
     compute_winds(second, grid, output=store)
     assert store.complete
     np.testing.assert_allclose(
-        store.data.max_wind_speed_ms.values, expected.data.max_wind_speed_ms.values
+        compute_footprints(store).data.max_wind_speed_ms.values, compute_footprints(expected).data.max_wind_speed_ms.values
     )
     with pytest.raises(ValueError, match="already exist"):
         compute_winds(first, grid, output=store)
-    unknown = trackset._with_tracks(trackset.tracks.assign(track_id="unknown"))
+    unknown = trackset._with_tracks(trackset.tracks.assign(track_id="unknown-" + trackset.tracks.track_id))
     with pytest.raises(ValueError, match="no events"):
         compute_winds(unknown, grid, output=store)
 
@@ -176,28 +175,24 @@ def test_downscale_catalogue_to_separate_store(
     pd.DataFrame(
         {"glob_cover_2009_id": [1], "roughness_length_m": [0.05]}
     ).to_csv(mapping_path, index=False)
-    wind_footprints = compute_winds(multi_trackset(), grid)
-    downscaled = downscale_winds(
-        wind_footprints,
-        method=SurfaceRoughness(
+    wind_fields = compute_winds(
+        multi_trackset(), grid,
+        downscaling=SurfaceRoughness(
             land_cover_path=land_cover_path,
             mapping_path=mapping_path,
         ),
     )
-    assert "wind_level" not in downscaled.data.attrs
-    assert downscaled.event_ids.tolist() == wind_footprints.event_ids.tolist()
-    np.testing.assert_allclose(downscaled.data.year, wind_footprints.data.year)
+    downscaled = compute_footprints(wind_fields)
+    assert downscaled.data.attrs["wind_level"] == "surface"
+    assert downscaled.event_ids.tolist() == wind_fields.event_ids.tolist()
     assert np.isfinite(downscaled.data.max_wind_speed_ms.values).all()
-    assert float(downscaled.data.max_wind_speed_ms.max()) <= float(
-        wind_footprints.data.max_wind_speed_ms.max()
-    )
     downscaled_store = initialize_wind_footprints(
         tmp_path / "downscaled.zarr", multi_trackset(), grid
     )
-    written = downscale_winds(
-        wind_footprints, method=lambda _: np.ones(grid.shape), output=downscaled_store
-    )
+    written = compute_footprints(wind_fields, output=downscaled_store)
     assert written.complete
     np.testing.assert_allclose(
-        written.data.max_wind_speed_ms, wind_footprints.data.max_wind_speed_ms
+        written.data.max_wind_speed_ms, downscaled.data.max_wind_speed_ms
     )
+    assert written.data.attrs["surf_to_grad"] == 0.9
+    assert written.data.attrs["gradient_height_m"] == 18.0

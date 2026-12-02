@@ -191,6 +191,8 @@ def pool_return_period_maps(
     reference = maps[0].data
     for index, map_set in enumerate(maps[1:], start=2):
         data = map_set.data
+        if data.attrs.get("wind_level") != reference.attrs.get("wind_level"):
+            raise ValueError(f"Map {index} has a different wind level from map 1")
         for coordinate in ("return_period", "lat", "lon"):
             if not np.array_equal(data[coordinate].values, reference[coordinate].values):
                 raise ValueError(
@@ -236,6 +238,7 @@ def pool_return_period_maps(
         },
         attrs={
             "grid_resolution_deg": reference.attrs["grid_resolution_deg"],
+            **({"wind_level": reference.attrs["wind_level"]} if "wind_level" in reference.attrs else {}),
             **(
                 {"plotting_position": reference.attrs["plotting_position"]}
                 if "plotting_position" in reference.attrs

@@ -1,0 +1,508 @@
+# Implementation guide
+
+This guide explains the main objects, functions and execution paths in malkus.
+For the physical assumptions and implemented equations, see the
+[modelling method](method.md). The [README](../README.md) gives installation
+instructions and short usage examples.
+
+The public Python API is exported from
+[malkus.__init__](../src/malkus/__init__.py). Functions prefixed with an underscore
+are internal implementation details.
+
+## 1. Architecture and data flow
+
+The main calculation has three successive products: timestep wind vectors,
+event maximum-speed footprints, and return-period maps.
+
+~~~mermaid
+flowchart LR
+    T["TrackSet"] --> C["compute_winds"]
+    G["RegularGrid"] --> C
+    P["WindProfile and downscaling"] --> C
+    C --> V["WindFieldSet"]
+    V --> F["compute_footprints"]
+    F --> E["WindFootprintSet"]
+    E --> R["return_period_maps"]
+    R --> M["ReturnPeriodMapSet"]
+    M --> X["Zarr and GeoTIFF"]
+    M --> Q["pool_return_period_maps"]
+~~~
+
+| Object | Main data | Responsibility |
+|---|---|---|
+| `TrackSet` | GeoDataFrame of track observations | Normalize, validate, select and iterate tracks; carry catalogue conventions |
+| `RegularGrid` | One-dimensional latitude and longitude arrays | Define cell centres, array order and evaluation points |
+| `WindProfile` | Callable evaluator and native wind level | Describe how to evaluate a radial vortex profile |
+| `SurfaceRoughness` | Land-cover and mapping paths, reference heights | Produce a static grid of rotational-wind scale factors |
+| `WindFieldSet` | Per-event `(time, lat, lon)` vector datasets | Store final surface winds at each timestep |
+| `WindFootprintSet` | `(event, lat, lon)` scalar dataset | Store each event's maximum instantaneous wind speed |
+| `ReturnPeriodMapSet` | `(return_period, lat, lon)` scalar DataArray | Hold empirical hazard maps and export GeoTIFFs |
+
+The catalogue and hazard wrappers are frozen dataclasses. Their attributes cannot
+be reassigned normally, but the DataFrames, arrays and xarray objects they contain
+are still mutable.
+
+## 2. Track catalogues and conventions
+
+### TrackSet
+
+[tracks/trackset.py](../src/malkus/tracks/trackset.py) contains `TrackSet`, the
+main input object. Its `tracks` attribute is a GeoDataFrame with one row per
+source observation. Important columns include `track_id`, `time_utc`, `year`,
+`basin_id`, `lat`, `lon`, `max_wind_speed_ms`,
+`radius_to_max_winds_km` and `min_pressure_hpa`.
+
+Construction calls `normalise_track_frame` and `validate_track_frame` from
+[schema.py](../src/malkus/tracks/schema.py). Normalization converts timestamps to
+UTC, derives missing coordinates from point geometry when possible, wraps
+out-of-range longitudes, and sorts by event ID and time. Supplied latitude and
+longitude are authoritative; geometry is regenerated in EPSG:4326.
+
+Validation checks the required columns, numeric types, coordinate ranges,
+positive-value constraints and duplicate observation times. Additional physical
+constraints, such as environmental pressure exceeding central pressure, are
+checked during wind evaluation.
+
+The main catalogue methods are:
+
+| Method or property | Behaviour |
+|---|---|
+| `read_parquet(...)` | Read Parquet or GeoParquet, construct validated catalogues and apply optional filters |
+| `track_ids`, `get_track(id)`, `iter_tracks()` | Access events in the catalogue's stable order |
+| `filter_by_bbox(...)` | Keep each matching event from its first to last observation inside a buffered bbox, preserving observations between those endpoints |
+| `filter_by_minimum_max_wind_speed(...)` | Select events by their peak wind, retaining their complete currently available tracks |
+| `filter_first_tracks(n)` | Keep the first `n` event IDs |
+| `filter_first_years(n)` | Currently keep rows with `year < n`; this is a numeric cutoff, not a count of distinct historical years |
+| `with_metadata(...)` | Return another catalogue with added or replaced descriptive metadata |
+| `footprint_metadata` | Assemble catalogue provenance, including `model_family` and `is_synthetic` |
+
+The filtering methods return new `TrackSet` wrappers and preserve source
+conventions and metadata. The bbox is ordered `(west, south, east, north)`;
+its search radius is expressed in degrees.
+
+`read_parquet` reads each file fully, filters it, and accumulates retained frames
+for concatenation. It is not a lazy track reader. Multiple input files must have
+non-overlapping event IDs and year values. Bbox filtering precedes peak-wind
+filtering; the optional `n_years` cutoff is applied after concatenation.
+
+### Source, reference frame and vertical level
+
+Three pieces of information describe input winds:
+
+- `TrackSource` identifies the catalogue family.
+- `WindSpeedReference` distinguishes earth-relative from eye-relative vmax.
+- `WindLevel` distinguishes surface from gradient-level vmax.
+
+The first two are defined in [source.py](../src/malkus/tracks/source.py);
+the vertical-level enum and default conversion ratio are in
+[levels.py](../src/malkus/wind/levels.py).
+
+| Source | Input reference frame | Synthetic |
+|---|---|---|
+| IBTrACS | Earth-relative | No |
+| IRIS | Earth-relative | Yes |
+| STORM | Earth-relative | Yes |
+| CHAZ | Eye-relative | Yes |
+| Emanuel | Eye-relative | Yes |
+
+Known sources resolve these properties automatically and reject conflicting
+overrides. A custom source requires an explicit boolean `is_synthetic`;
+`require_wind_speed_reference()` also requires a resolved reference frame before
+wind generation. Input `wind_level` defaults to surface and is independent of
+the source's reference frame.
+
+## 3. Geometry and numerical wind components
+
+### RegularGrid and PointCloud
+
+[grid.py](../src/malkus/hazard/grid/grid.py) defines both objects.
+
+`RegularGrid.from_bbox(bounds, resolution)` constructs a regular EPSG:4326 grid
+of cell centres. The number of cells is rounded up in each direction, so the
+computed cell-edge bounds can extend beyond a requested northeast edge.
+`grid.shape` is `(nlat, nlon)`; latitude increases from south to north and
+longitude from west to east. `grid.bbox` returns cell-edge bounds.
+
+`grid.flat_points` creates a `PointCloud` containing flattened coordinate pairs
+in the same order as a flattened grid-shaped array. Its
+`indices_within_radius(lat, lon, radius_m)` method selects points around an eye.
+The wind generator fills vectors at those indices, then reshapes them back onto
+the grid.
+
+[geodesic.py](../src/malkus/hazard/grid/geodesic.py) supplies the Numba-compiled
+spherical bearing and great-circle-distance calculations used for grid points.
+Track interpolation and translation calculations separately use WGS84
+ellipsoidal geodesics.
+
+### Track interpolation
+
+[interpolate.py](../src/malkus/wind/interpolate.py) exposes two main functions:
+
+- `interpolate_track` accepts one storm's table. With `spacing_factor=None`,
+  it samples at a fixed temporal frequency, defaulting to `"1h"`. With a
+  positive spacing factor, it calls `_interpolate_track_by_distance` and samples
+  approximately at that fraction of the local radius to maximum winds.
+- `derive_track_motion` adds translation heading, speed and signed speed
+  acceleration. The final observation repeats the preceding segment's heading
+  and speed.
+
+`_prepare_track_for_wind_evaluation` in the fields module combines these
+operations, handles single-observation storms as stationary, and adds wind-level
+and motion diagnostics. The interpolation details and approximations are
+described in [method.md](method.md).
+
+### WindProfile and evaluate_at_points
+
+[profiles.py](../src/malkus/wind/profiles.py) defines the callable `WindProfile`
+descriptor. It carries `function`, `wind_level` and a diagnostic `name`.
+Its input vmax and returned radial speeds share its declared native level.
+The built-in `holland_1980` wraps the Numba-compiled `_holland_1980` kernel and
+declares gradient level.
+
+[evaluate.py](../src/malkus/wind/evaluate.py) contains `evaluate_at_points`, the
+numerical calculation for one eye position and equal-length one-dimensional
+longitude and latitude arrays. It:
+
+1. Validates scalar inputs and the profile declaration.
+2. Expresses input vmax at the surface and removes the background magnitude
+   for earth-relative input winds.
+3. Converts rotational vmax to the profile's native level and evaluates it.
+4. Applies gradient-to-surface factors when required.
+5. Resolves tangential rotation into eastward and northward components.
+6. Adds the tapered surface background vector.
+
+The default return value is speed magnitude; `return_components=True` returns
+`(u_east_ms, v_north_ms)`. Both are final earth-relative surface quantities.
+
+Supporting functions and data are:
+
+| Module | Main function or constant | Role |
+|---|---|---|
+| [advection.py](../src/malkus/wind/advection.py) | `lin_chavas_2012` | Return the slowed and rotated surface background as a complex east/north vector |
+| [decay.py](../src/malkus/wind/decay.py) | `sigmoid_decay` | Taper background advection with radius |
+| [env_pressure.py](../src/malkus/wind/env_pressure.py) | `ENV_PRESSURE` | Supply basin-specific environmental-pressure defaults |
+| [levels.py](../src/malkus/wind/levels.py) | `validate_surf_to_grad` | Validate the ratio `Vsurface / Vgradient`, defaulting to 0.9 |
+
+The point evaluator raises on invalid inputs or non-finite results. The fields
+module implements the policy of replacing a failed timestep with zeros.
+
+### SurfaceRoughness and downscaling functions
+
+[roughness.py](../src/malkus/wind/downscale/roughness.py) separates preparation
+of a spatial factor field from evaluation of winds:
+
+- `roughness_from_land_cover` reads the overlapping land-cover window, maps
+  classes through the CSV, averages roughness onto the target grid, and fixes
+  raster row order to match ascending grid latitude.
+- `power_law_scale_factors` converts roughness lengths and two reference heights
+  into wind-speed scale factors.
+- `surface_roughness_factors` combines those operations.
+- `SurfaceRoughness` stores paths and reference heights and implements the
+  callable interface `method(grid) -> factors`.
+
+`compute_winds` accepts any downscaling callable that returns finite,
+non-negative factors with `grid.shape`. It computes them once before event
+processing. For a gradient-native profile, explicit factors replace the uniform
+`surf_to_grad` fallback. A surface-native profile already returns surface speeds
+and rejects an explicit gradient-to-surface downscaler.
+
+The default gradient-reference height is 18 m and remains uncalibrated.
+`wind/downscale/pbl.py` is currently empty; active downscaling is implemented
+in the roughness module.
+
+## 4. Timestep fields: generation and storage
+
+### WindFieldSet
+
+[fields.py](../src/malkus/hazard/fields.py) owns the timestep calculation and
+`WindFieldSet` container. Each collection is backed either by an in-memory
+catalogue plus event datasets, or by a Zarr path.
+
+Its two access patterns serve different purposes:
+
+~~~python
+fields.data                    # Event/year catalogue, flags, grid and metadata
+fields.get_event("storm-1")     # Vector dataset with dimensions (time, lat, lon)
+~~~
+
+`data` is not a single combined vector cube. Each event has its own time axis,
+which accommodates different durations and adaptive sampling. `get_event`
+validates the event's variable dimensions, surface/earth-relative conventions,
+increasing timestamps and agreement with the catalogue grid.
+
+`event_ids`, `grid`, `is_persisted` and `complete` provide common queries.
+`require_complete()` rejects unfinished collections, and `get_event` rejects
+an unfinished individual event. `WindFieldSet.open(path)` opens a persisted
+catalogue without reading all of its wind arrays.
+The catalogue's `wind_field_format="surface_vectors_v1"` marker identifies this
+layout and prevents scalar footprint stores from being opened as timestep fields.
+
+### compute_winds and its helpers
+
+`compute_winds(trackset, grid, ...)` is the main orchestration function. It
+resolves conventions, validates global settings and factors, checks output-store
+compatibility, and assembles provenance before scheduling events.
+
+The internal call sequence is:
+
+~~~text
+compute_winds
+  _event_results                         batch events; optionally spawn workers
+    _compute_event_batch                 process each event in a batch
+      _prepare_track_for_wind_evaluation  interpolate, derive motion and QC
+      _compute_event_vectors             allocate arrays or prepare an event group
+        _iter_surface_vectors            evaluate and yield each timestep's u, v
+          evaluate_at_points             perform the numerical wind calculation
+~~~
+
+`_iter_surface_vectors` finds grid points within `evaluation_radius_m`, resolves
+environmental pressure, converts kilometres and hPa to SI units, and supplies
+point-specific roughness factors to the evaluator. Points outside the evaluation
+radius retain zero vectors. Its default cutoff is 1,000 km.
+
+With `n_workers=1`, batches run in the calling process. Larger values use a
+`ProcessPoolExecutor` with the `spawn` context. Parallelism is across event
+batches, not across grid cells or timesteps. The parent records completion after
+successful worker results return. `batch_size` controls the number of events per
+job and defaults to 32.
+
+For application scripts using multiprocessing, put the orchestration call
+behind `if __name__ == "__main__":`. Custom profile functions passed to workers
+must also be importable and picklable, typically by defining them at module
+level.
+
+### Storage layout and memory
+
+`initialize_wind_fields(path, trackset, grid)` creates a new store and refuses
+to overwrite an existing one. Its layout is approximately:
+
+~~~text
+wind-timesteps.zarr/
+  event(event)
+  year(event)
+  computed(event)
+  lat(lat)
+  lon(lon)
+  events/
+    0/
+      time(time)
+      lat(lat)
+      lon(lon)
+      u_east_ms(time, lat, lon)
+      v_north_ms(time, lat, lon)
+    1/
+      ...
+~~~
+
+Group names use catalogue indices, not track IDs, so IDs containing slashes
+cannot accidentally create nested paths. The catalogue maps event IDs to those
+indices. Event timestamps are stored as integer nanoseconds with UTC metadata
+and decoded to datetimes when opened through xarray.
+
+Wind components use float32, with chunks of one timestep and spatial tiles of
+at most 256 by 256 cells. Completion flags have separate event chunks. This lets
+workers write separate event groups independently.
+
+Persisted generation holds timestep-sized wind arrays per active event.
+In-memory generation allocates whole event cubes and retains the results for
+the collection. Both modes store the full spatial grid for each timestep,
+including zeros outside the evaluation radius.
+
+### Failure handling, provenance and resuming
+
+A wind-evaluation exception or non-finite stored vector makes
+`_iter_surface_vectors` reset both components of the entire timestep to zero.
+It logs the event ID, timestamp and error, then continues. These zero-filled
+slices are normal stored samples for subsequent reductions; an event consisting
+entirely of such slices can still be complete.
+
+Global configuration errors, track-preparation failures and storage-write errors
+propagate. A storage failure leaves the event incomplete, so a partly written
+event is not exposed as a completed field.
+
+By default, calculating an already completed requested event raises.
+With `resume=True` and a persisted output store, completed events are skipped
+and incomplete groups are regenerated. Completion describes successful
+storage, including any zero-filled evaluation failures; resume does not retry
+those failures inside a completed event.
+
+Provenance includes the input wind level and reference frame, source family,
+profile name and level, conversion factor, interpolation settings, evaluation
+radius and downscaling settings. A SHA-256 digest of the actual scale-factor
+array detects changed factors even when the callable type is unchanged.
+Conflicting settings are rejected before new event writes.
+
+### Optional quality-control output
+
+`interpolated_tracks_path` requests a Parquet table of prepared observations;
+`storm_qc_path` requests event summaries. `_write_qc_outputs` and
+`_storm_qc_summary` handle these outputs.
+
+The tables distinguish input and profile levels and record the surface maximum,
+surface rotational maximum, native profile maximum, advection magnitude,
+advection-to-rotation ratio, nonpositive-rotation flag, and motion diagnostics.
+Geometry is omitted. When resuming, requested QC for reused events is prepared
+again without recalculating their wind arrays.
+
+## 5. Event footprints and return-period maps
+
+### WindFootprintSet and compute_footprints
+
+[footprint.py](../src/malkus/hazard/footprint.py) contains the scalar event product.
+A `WindFootprintSet` wraps an xarray Dataset or a Zarr path. Its dataset has:
+
+- `max_wind_speed_ms(event, lat, lon)`;
+- `computed(event)`;
+- event IDs, `year(event)`, grid coordinates and calculation metadata.
+
+`compute_footprints(fields, output=None)` requires a complete `WindFieldSet`.
+For each event it reads one timestep at a time, forms `hypot(u, v)`, and updates
+a running maximum. It returns an in-memory collection or writes to an initialized
+`WindFootprintSet`. It does not independently maximize u and v.
+
+For persisted output, event IDs, years and grid must match the input collection,
+and the destination must contain no computed events.
+`initialize_wind_footprints` creates or resets the destination with Zarr mode `"w"`;
+unlike the timestep initializer, it replaces an existing store at that path.
+Opening an existing footprint store uses `WindFootprintSet.open`.
+
+The footprint module also supplies shared internal helpers:
+`_event_metadata` requires one year per event, `_validate_grid` checks grid
+compatibility, `_set_provenance` rejects conflicting settings, and coordinate
+helpers write xarray-compatible Zarr arrays. The fields module imports these
+helpers. The footprint module imports `WindFieldSet` locally inside the reducer
+to avoid a runtime import cycle.
+
+### ReturnPeriodMapSet and return_period_maps
+
+[rp_map.py](../src/malkus/hazard/rp_map.py) defines `ReturnPeriodMapSet`, backed
+by a DataArray or a Zarr path. Its `data` has dimensions
+`(return_period, lat, lon)` and variable name `max_wind_speed_ms`.
+
+`return_period_maps(footprints, return_periods, output=None)` requires complete
+footprints. It groups events by their supplied year, computes annual maxima,
+sorts them at each cell and assigns the plotting positions
+`(number_of_represented_years + 1) / rank`. Requested periods are linearly
+interpolated in return period and clamped to the observed endpoints.
+
+Only years present in the input enter that calculation; absent years are not
+inserted as zeros. The function materializes annual-maxima and ranked arrays
+in memory. Persisting timestep fields does not make this statistics stage
+fully streaming.
+
+`ReturnPeriodMapSet.open` reopens stored maps.
+`write_geotiffs(directory)` writes one EPSG:4326 GeoTIFF per return period,
+flipping the internally ascending latitude axis to north-up raster order.
+Dataset attributes are copied into raster tags.
+
+### pool_return_period_maps
+
+This function combines compatible `ReturnPeriodMapSet` objects, with optional
+non-negative weights in matching list order. Coordinates, resolution and wind
+level must agree. It returns an xarray Dataset containing
+`mean_wind_speed_ms` and `iqr_wind_speed_ms`, optionally persisted to Zarr.
+
+Pooling summarizes maps at matching return periods; it does not merge event
+catalogues and estimate a new return-period curve.
+
+## 6. Putting the public API together
+
+This example uses fresh output-store paths and hourly IBTrACS sampling:
+
+~~~python
+from malkus import (
+    RegularGrid, SurfaceRoughness, TrackSet, TrackSource,
+    compute_footprints, compute_winds,
+    initialize_wind_fields, initialize_wind_footprints, return_period_maps,
+)
+
+bounds = (-65, 10, -58, 20)
+tracks = TrackSet.read_parquet(
+    "data/in/tracks/global/"
+    "source-ibtracs_epoch-2020_scenario-none_gcm-none/tracks.geoparquet",
+    source=TrackSource.IBTRACS,
+    bbox=bounds,
+    search_radius_deg=3.0,
+)
+grid = RegularGrid.from_bbox(bounds, resolution=0.05)
+roughness = SurfaceRoughness(
+    "data/in/land_cover/glob_cover_2009/GLOBCOVER_L4_200901_200912_V2.3.tif",
+    "data/in/land_cover/land_cover_to_surface_roughness.csv",
+)
+fields = compute_winds(
+    tracks, grid,
+    interpolation_frequency="1h",
+    downscaling=roughness,
+    output=initialize_wind_fields("wind-timesteps.zarr", tracks, grid),
+)
+footprints = compute_footprints(
+    fields,
+    output=initialize_wind_footprints("footprints.zarr", tracks, grid),
+)
+maps = return_period_maps(footprints, [5, 10, 20], output="rp-maps.zarr")
+maps.write_geotiffs("rp-geotiffs")
+~~~
+
+To resume field generation, use
+`WindFieldSet.open("wind-timesteps.zarr")` as `output` and set `resume=True`
+instead of calling the timestep initializer again.
+
+## 7. Command-line workflows and plotting
+
+Scripts under `scripts/` connect the library objects to filesystem paths and
+catalogue metadata. Run the shell runners from the repository root.
+
+| Entry point | Responsibility |
+|---|---|
+| [trackset_to_rp_maps.py](../scripts/trackset_to_rp_maps.py) | Load/filter tracks, create or resume timestep fields, reduce footprints, calculate maps and export GeoTIFFs |
+| [run_historic.sh](../scripts/run_historic.sh) | Run IBTrACS with temporal interpolation, then generate track plots and an accumulation animation |
+| [run_trackset.sh](../scripts/run_trackset.sh) | Run a canonical trackset using spatial interpolation, then generate the same plotting products |
+| [run_all_tracksets.sh](../scripts/run_all_tracksets.sh) | Discover canonical catalogues, invoke the per-trackset runner, and pool contemporary/future maps |
+| [filter_tracksets_by_bbox.py](../scripts/filter_tracksets_by_bbox.py) | Write regional track catalogues using source inference and buffered bbox filtering |
+| [pool_rp_maps.py](../scripts/pool_rp_maps.py) | Discover and select map stores; optionally give each source family equal total weight |
+| [plot_track_footprints.py](../scripts/plot_track_footprints.py) | Plot an event footprint, track overlay and raw-observation attribute distributions |
+| [plot_rp_map_accumulation.py](../scripts/plot_rp_map_accumulation.py) | Animate the change in return-period maps as catalogue years accumulate |
+| [plot_pooled_rp_maps.py](../scripts/plot_pooled_rp_maps.py) | Plot pooled means and interquartile ranges |
+| [plot_adaptive_interpolation_demo.py](../scripts/plot_adaptive_interpolation_demo.py) | Compare footprints under different temporal and spatial sampling choices |
+
+The Python pipeline exposes mutually exclusive `--interp-temp-freq` and
+`--interp-dist-factor` options. `--wind-timesteps` points to the vector store;
+`--wind-fields` points to the scalar footprint store.
+
+`run_historic.sh` defaults to the global epoch-2020 IBTrACS catalogue, hourly
+sampling, a 0.05-degree grid, and return periods of 5, 10 and 20 years. It writes
+under `data/out/historic/` and includes frequency in product filenames.
+The canonical catalogue folder pattern is
+`source-{source}_epoch-{epoch}_scenario-{scenario}_gcm-{gcm}`; runners extract
+metadata from that name.
+
+The track plotter reads completed scalar footprints, not timestep vectors.
+Its `_raw_observations_for_field` helper uses raw observations within a
+two-degree plotting buffer when available. If an event has no observations
+inside that buffer, it uses the full available raw track. Ranking with
+`--most-intense` and rendering use the same selected observations, so storms
+admitted by a larger wind-generation buffer remain plottable.
+
+## 8. Extending and navigating the implementation
+
+A new radial model can be wrapped with
+`WindProfile(function, WindLevel.GRADIENT)` or `WindLevel.SURFACE`.
+Use the existing keyword interface for radii, vmax, radius, pressures and
+latitude. Export it from `malkus.__init__` if it belongs in the public API.
+A new downscaler can implement `__call__(grid)` and return a grid-shaped array;
+the event scheduler and footprint reducer can remain unchanged.
+
+To add a known catalogue source, update `TrackSource` and both source-convention
+mappings in `tracks/source.py`. Keep source identity, reference frame, vertical
+level and synthetic status separate.
+
+For work on event scheduling, persistence, resuming or timestep failure handling,
+start with `hazard/fields.py`. For maximum-speed reduction start with
+`hazard/footprint.py`; for annual maxima, map statistics or GeoTIFF export,
+start with `hazard/rp_map.py`.
+
+Existing coverage follows these boundaries: catalogue/schema behaviour in
+`tests/test_trackset.py`, numerical components in the evaluation, interpolation
+and roughness tests, event storage and reduction in `test_fields.py` and
+`test_footprint.py`, statistics/export in `test_rp_map.py`, and the complete
+Python CLI in `test_pipeline_cli.py`.

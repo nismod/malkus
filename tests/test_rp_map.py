@@ -11,7 +11,6 @@ from malkus import (
     ReturnPeriodMapSet,
     TrackSet,
     WindFootprintSet,
-    downscale_winds,
     initialize_wind_footprints,
     pool_return_period_maps,
     return_period_maps,
@@ -42,6 +41,7 @@ def test_return_period_maps_uses_annual_maxima_and_plotting_position(tmp_path):
     assert maps.is_persisted
     np.testing.assert_allclose(maps.data.values[:, 0, 0], [20, 30])
     assert maps.data.attrs["plotting_position"] == "(n_years + 1) / rank"
+    assert maps.data.attrs["wind_level"] == "surface"
     assert (tmp_path / "rp.zarr").exists()
     reopened_maps = ReturnPeriodMapSet.open(tmp_path / "rp.zarr")
     np.testing.assert_allclose(reopened_maps.data.values, maps.data.values)
@@ -91,7 +91,7 @@ def test_return_period_map_set_writes_north_up_geotiffs_and_overwrites(tmp_path)
                 "lon": [120.0, 121.0],
             },
             name="max_wind_speed_ms",
-            attrs={"grid_resolution_deg": 1.0, "model_family": "emanuel"},
+            attrs={"grid_resolution_deg": 1.0, "model_family": "emanuel", "wind_level": "surface"},
         )
     )
     paths = maps.write_geotiffs(tmp_path / "maps")
@@ -103,19 +103,20 @@ def test_return_period_map_set_writes_north_up_geotiffs_and_overwrites(tmp_path)
         assert raster.tags()["return_period_years"] == "10"
         assert raster.tags()["units"] == "m s-1"
         assert raster.tags()["model_family"] == "emanuel"
+        assert raster.tags()["wind_level"] == "surface"
     maps.data.values[0, 0, 0] = 9.0
     maps.write_geotiffs(tmp_path / "maps")
     with rasterio.open(paths[0]) as raster:
         np.testing.assert_allclose(raster.read(1), [[3.0, 4.0], [9.0, 2.0]])
 
 
-def test_downscale_and_return_period_reject_incomplete_stores(
+def test_return_period_rejects_incomplete_stores(
     tmp_path, multi_trackset: Callable[[], TrackSet]
 ):
     grid = RegularGrid.from_bbox((119.5, 9.5, 121.0, 11.0), 0.25)
     store = initialize_wind_footprints(tmp_path / "winds.zarr", multi_trackset(), grid)
     with pytest.raises(ValueError, match="incomplete"):
-        downscale_winds(store, method=lambda _: np.ones(grid.shape))
+        return_period_maps(store, [10])
 
 
 def test_pool_return_period_maps_calculates_mean_iqr_and_persists(tmp_path):
@@ -124,7 +125,7 @@ def test_pool_return_period_maps_calculates_mean_iqr_and_persists(tmp_path):
         "lat": [10.0],
         "lon": [120.0, 121.0],
     }
-    attrs = {"grid_resolution_deg": 1.0, "epoch": 2020}
+    attrs = {"grid_resolution_deg": 1.0, "epoch": 2020, "wind_level": "surface"}
     values = [
         np.array([[[10.0, np.nan]], [[20.0, 20.0]]]),
         np.array([[[20.0, 30.0]], [[30.0, 40.0]]]),
@@ -141,6 +142,7 @@ def test_pool_return_period_maps_calculates_mean_iqr_and_persists(tmp_path):
     np.testing.assert_allclose(pooled.mean_wind_speed_ms.values, [[[20.0, 40.0]], [[30.0, 40.0]]])
     np.testing.assert_allclose(pooled.iqr_wind_speed_ms.values, [[[10.0, 10.0]], [[10.0, 20.0]]])
     assert pooled.attrs["pool_size"] == 3
+    assert pooled.attrs["wind_level"] == "surface"
     assert "epoch" not in pooled.attrs
     reopened = xr.open_zarr(output, consolidated=False)
     np.testing.assert_allclose(reopened.mean_wind_speed_ms, pooled.mean_wind_speed_ms)

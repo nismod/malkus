@@ -1,6 +1,10 @@
 """
 Render event wind footprints and raw-track attribute distributions.
 
+Use observations within the buffered map where available. Events whose raw
+tracks lie entirely outside that buffer use all available observations for
+ranking, track overlays and attribute distributions.
+
 Example usage:
 
 $ pixi run python scripts/plot_track_footprints.py \
@@ -80,6 +84,27 @@ def _initialise_worker(
 def _safe_filename(track_id: str) -> str:
     name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(track_id)).strip("._")
     return name or "track"
+
+
+def _raw_observations_for_field(
+    raw: pd.DataFrame,
+    bounds: tuple[float, float, float, float],
+) -> pd.DataFrame:
+    """Keep nearby observations, or the full available track for off-map events."""
+
+    west, south, east, north = bounds
+    nearby = (
+        raw["lon"].between(west - TRACK_SEARCH_RADIUS_DEG, east + TRACK_SEARCH_RADIUS_DEG)
+        & raw["lat"].between(south - TRACK_SEARCH_RADIUS_DEG, north + TRACK_SEARCH_RADIUS_DEG)
+    )
+    track_ids = raw["track_id"].astype(str)
+    off_map = ~track_ids.isin(track_ids[nearby].unique())
+    if off_map.any():
+        logging.info(
+            "Using all available raw observations for %d tracks outside the %.1f-degree map buffer",
+            track_ids[off_map].nunique(), TRACK_SEARCH_RADIUS_DEG,
+        )
+    return raw.loc[nearby | off_map].copy()
 
 
 def _set_equal_map_tick_resolution(axis, extent: list[float]) -> None:
@@ -199,7 +224,10 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--most-intense",
         action="store_true",
-        help="Rank tracks by their highest raw wind speed within the buffered wind field",
+        help=(
+            "Rank tracks by peak raw wind within the buffered wind field; "
+            "use all available observations for tracks outside the buffer"
+        ),
     )
     parser.add_argument(
         "--max-cpus", type=int, default=1, help="Maximum worker processes (default: 1)"
@@ -250,20 +278,13 @@ def main() -> None:
     raw_track_ids = raw["track_id"].astype(str).drop_duplicates().tolist()
     candidate_ids = [track_id for track_id in raw_track_ids if track_id in event_indices]
     candidate_raw = raw[raw["track_id"].astype(str).isin(candidate_ids)].copy()
-    candidate_within_field = (
-        candidate_raw["lon"].between(
-            field_min_lon - TRACK_SEARCH_RADIUS_DEG,
-            field_max_lon + TRACK_SEARCH_RADIUS_DEG,
-        )
-        & candidate_raw["lat"].between(
-            field_min_lat - TRACK_SEARCH_RADIUS_DEG,
-            field_max_lat + TRACK_SEARCH_RADIUS_DEG,
-        )
+    candidate_raw = _raw_observations_for_field(
+        candidate_raw,
+        (field_min_lon, field_min_lat, field_max_lon, field_max_lat),
     )
     if args.most_intense:
         peak_winds = (
-            candidate_raw.loc[candidate_within_field]
-            .assign(_track_id=candidate_raw.loc[candidate_within_field, "track_id"].astype(str))
+            candidate_raw.assign(_track_id=candidate_raw["track_id"].astype(str))
             .groupby("_track_id")["max_wind_speed_ms"]
             .max()
         )
@@ -296,18 +317,7 @@ def main() -> None:
     vmin = WIND_VMIN
     vmax = WIND_VMAX
     selected_ids = set(track_ids)
-    raw_selected = raw[raw["track_id"].astype(str).isin(selected_ids)].copy()
-    within_field = (
-        raw_selected["lon"].between(
-            field_min_lon - TRACK_SEARCH_RADIUS_DEG,
-            field_max_lon + TRACK_SEARCH_RADIUS_DEG,
-        )
-        & raw_selected["lat"].between(
-            field_min_lat - TRACK_SEARCH_RADIUS_DEG,
-            field_max_lat + TRACK_SEARCH_RADIUS_DEG,
-        )
-    )
-    raw_selected = raw_selected.loc[within_field]
+    raw_selected = candidate_raw[candidate_raw["track_id"].astype(str).isin(selected_ids)].copy()
     track_groups = {
         str(track_id): group.to_dict("records")
         for track_id, group in raw_selected.groupby("track_id", sort=False)

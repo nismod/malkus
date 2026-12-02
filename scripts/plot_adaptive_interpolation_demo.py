@@ -19,8 +19,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from malkus import RegularGrid
-from malkus.hazard.footprint import _compute_event_footprint
+from malkus import RegularGrid, TrackSet, compute_footprints, compute_winds
 from malkus.wind.interpolate import interpolate_track
 
 
@@ -98,18 +97,16 @@ def main() -> None:
     fields: dict[tuple[str, str], tuple[np.ndarray, int]] = {}
     for storm_name, track in cases:
         for method_name, method in methods:
+            trackset = TrackSet(track, source="iris")
             if isinstance(method, str):
-                field = _compute_event_footprint(
-                    track, grid, interpolation_frequency=method
-                )
+                winds = compute_winds(trackset, grid, interpolation_frequency=method)
                 n_samples = len(pd.date_range(track.time_utc.iloc[0], track.time_utc.iloc[-1], freq=method))
             else:
-                field = _compute_event_footprint(
-                    track, grid, interpolation_spacing_factor=method
-                )
+                winds = compute_winds(trackset, grid, interpolation_spacing_factor=method)
                 n_samples = len(
                     interpolate_track(track, spacing_factor=method)
                 )
+            field = compute_footprints(winds).data.max_wind_speed_ms.values[0]
             fields[(storm_name, method_name)] = (field, n_samples)
 
     vmax = max(float(field.max()) for field, _ in fields.values())

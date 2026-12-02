@@ -19,8 +19,8 @@ def power_law_scale_factors(z0: np.ndarray, z1: float = 10.0, z2: float = 18.0) 
     """Scale wind at height ``z2`` to height ``z1`` using Wieringa's power law."""
 
     z0 = np.asarray(z0, dtype=float)
-    if z1 <= 0 or z2 <= 0:
-        raise ValueError("Wind heights must be positive")
+    if not np.isfinite(z1) or not np.isfinite(z2) or z1 <= 0 or z2 <= 0:
+        raise ValueError("Wind heights must be finite and positive")
     if not np.isfinite(z0).all() or (z0 <= 0).any():
         raise ValueError("Surface roughness lengths must be finite and positive")
     exponent = 1 / np.log(np.sqrt(z1 * z2) / z0)
@@ -117,7 +117,11 @@ def surface_roughness_factors(
 
 
 class SurfaceRoughness:
-    """Callable adapter that converts land-cover data into a surface-downscaling field."""
+    """Map land cover to gradient-to-surface factors for rotational winds.
+
+    The default 18 m gradient height is uncalibrated. Lin--Chavas background
+    winds are added at the surface after these factors have been applied.
+    """
 
     def __init__(
         self,

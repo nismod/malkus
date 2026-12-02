@@ -3,8 +3,8 @@
 # Process tracksets for every canonical trackset under data/in/tracks.
 # Each trackset directory must use the naming scheme
 # source-{source}_epoch-{epoch}_scenario-{scenario}_gcm-{gcm}. The script reads
-# metadata from that directory name, then computes wind fields, downscales them
-# using the configured land-cover data, creates return-period maps, writes
+# metadata from that directory name, then saves surface vector timesteps using
+# the configured land cover, reduces them to footprints, creates maps, writes
 # GeoTIFFs, generates track and accumulation plots and then pools all maps to
 # determine mean and IQR values across provided tracksets at each location and
 # return period.
@@ -13,6 +13,8 @@
 # Set BBOX to four whitespace-separated coordinates: west south east north.
 # NAME, LAND_COVER, ROUGHNESS_MAPPING, MAX_CPUS, and INTERP_DIST_FACTOR can also
 # be overridden through environment variables.
+# INPUT_WIND_LEVEL, SURF_TO_GRAD, and GRADIENT_HEIGHT_M default to surface, 0.9,
+# and 18 m respectively. The gradient height has not yet been calibrated.
 
 # Example usage:
 # $ NAME="mur" TRACK_ROOT="data/in/tracks/mur" BBOX="56.79 -20.84 58.37 -19.59" ./scripts/run_all_tracksets.sh
@@ -35,6 +37,9 @@ INTERP_DIST_FACTOR="${INTERP_DIST_FACTOR:-0.3}"
 LAND_COVER="${LAND_COVER:-data/in/land_cover/glob_cover_2009/GLOBCOVER_L4_200901_200912_V2.3.tif}"
 ROUGHNESS_MAPPING="${ROUGHNESS_MAPPING:-data/in/land_cover/land_cover_to_surface_roughness.csv}"
 OUTPUT_DIR="${OUTPUT_DIR:-data/out}"
+INPUT_WIND_LEVEL="${INPUT_WIND_LEVEL:-surface}"
+SURF_TO_GRAD="${SURF_TO_GRAD:-0.9}"
+GRADIENT_HEIGHT_M="${GRADIENT_HEIGHT_M:-18}"
 
 
 while IFS= read -r -d '' tracks; do
@@ -52,8 +57,10 @@ while IFS= read -r -d '' tracks; do
     fi
     wind_fields="$OUTPUT_DIR/wind_fields/$NAME/$stem.zarr"
 
-    if [[ -e "$wind_fields" ]]; then
-        echo "Skipping $tracks: wind fields already exist at $wind_fields"
+    if [[ -e "$wind_fields" ]] && pixi run python -c \
+        'import sys; from malkus import WindFootprintSet; sys.exit(0 if WindFootprintSet.open(sys.argv[1]).complete else 1)' \
+        "$wind_fields"; then
+        echo "Skipping $tracks: complete footprints already exist at $wind_fields"
         continue
     fi
 
@@ -67,7 +74,10 @@ while IFS= read -r -d '' tracks; do
         --output-dir "$OUTPUT_DIR" \
         --tracks "$tracks" \
         --land-cover "$LAND_COVER" \
-        --roughness-mapping "$ROUGHNESS_MAPPING"
+        --roughness-mapping "$ROUGHNESS_MAPPING" \
+        --input-wind-level "$INPUT_WIND_LEVEL" \
+        --surf-to-grad "$SURF_TO_GRAD" \
+        --gradient-height-m "$GRADIENT_HEIGHT_M"
 done < <(find "$TRACK_ROOT" -type f -path '*/tracks.geoparquet' -print0 | sort -z)
 
 POOLED_RP_MAPS="$OUTPUT_DIR/hazard_maps/$NAME/pooled-contemporary.zarr"

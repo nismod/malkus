@@ -1,110 +1,23 @@
-"""Event wind-footprint collections and their serial calculation."""
+"""Event maximum-speed footprints reduced from surface wind timesteps."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from concurrent.futures import ProcessPoolExecutor
-import logging
-import multiprocessing as mp
 from pathlib import Path
 from textwrap import indent
-from itertools import islice, repeat
-from typing import Any, Iterable, Iterator
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import pandas as pd
 import xarray as xr
 import zarr
 
 from malkus.hazard.grid.grid import RegularGrid
-from malkus.tracks.source import WindSpeedReference
 from malkus.tracks.trackset import TrackSet
-from malkus.wind.advection import ADVECTIVE_SPEED_FRACTION
-from malkus.wind.env_pressure import ENV_PRESSURE
-from malkus.wind.evaluate import evaluate_at_points
-from malkus.wind.interpolate import derive_track_motion, interpolate_track
-from malkus.wind.profiles import WindProfile, holland_1980
 
+if TYPE_CHECKING:
+    from .fields import WindFieldSet
 
 WIND_VARIABLE = "max_wind_speed_ms"
-
-
-def _prepare_and_evaluate_event_batch(
-    batch: list[tuple[str, pd.DataFrame]],
-    grid: RegularGrid,
-    profile: WindProfile,
-    evaluation_radius_m: float,
-    wind_speed_reference: WindSpeedReference,
-    interpolation_frequency: str,
-    interpolation_spacing_factor: float | None,
-    include_interpolated_track: bool,
-) -> list[tuple[str, np.ndarray, pd.DataFrame | None]]:
-    results = []
-    for event_id, track in batch:
-        interpolated_track = _prepare_track_for_wind_evaluation(
-            track,
-            interpolation_frequency=interpolation_frequency,
-            interpolation_spacing_factor=interpolation_spacing_factor,
-            wind_speed_reference=wind_speed_reference,
-        )
-        footprint = _evaluate_event_footprint(
-            interpolated_track,
-            grid,
-            profile=profile,
-            evaluation_radius_m=evaluation_radius_m,
-            wind_speed_reference=wind_speed_reference,
-        )
-        results.append((event_id, footprint, interpolated_track if include_interpolated_track else None))
-    return results
-
-
-def _event_batches(
-    events: Iterable[tuple[str, pd.DataFrame]], batch_size: int
-) -> Iterator[list[tuple[str, pd.DataFrame]]]:
-    events = iter(events)
-    while batch := list(islice(events, batch_size)):
-        yield batch
-
-
-def _iter_event_results(
-    events: Iterable[tuple[str, pd.DataFrame]],
-    grid: RegularGrid,
-    profile: WindProfile,
-    evaluation_radius_m: float,
-    wind_speed_reference: WindSpeedReference,
-    interpolation_frequency: str,
-    interpolation_spacing_factor: float | None,
-    include_prepared: bool,
-    *,
-    n_workers: int,
-    batch_size: int,
-) -> Iterator[tuple[str, np.ndarray, pd.DataFrame | None]]:
-    batches = _event_batches(events, batch_size)
-    arguments = (
-        repeat(grid), repeat(profile), repeat(evaluation_radius_m),
-        repeat(wind_speed_reference), repeat(interpolation_frequency),
-        repeat(interpolation_spacing_factor), repeat(include_prepared),
-    )
-    if n_workers == 1:
-        for batch in batches:
-            yield from _prepare_and_evaluate_event_batch(
-                batch, grid, profile, evaluation_radius_m, wind_speed_reference,
-                interpolation_frequency, interpolation_spacing_factor, include_prepared,
-            )
-        return
-
-    context = mp.get_context("spawn")
-    with ProcessPoolExecutor(max_workers=n_workers, mp_context=context) as executor:
-        for result_batch in executor.map(
-            _prepare_and_evaluate_event_batch, batches, *arguments
-        ):
-            yield from result_batch
-
-def _validate_parallel_options(n_workers: int, batch_size: int) -> None:
-    if isinstance(n_workers, bool) or not isinstance(n_workers, int) or n_workers < 1:
-        raise ValueError("n_workers must be a positive integer")
-    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
-        raise ValueError("batch_size must be a positive integer")
 
 
 @dataclass(frozen=True)
@@ -214,9 +127,11 @@ def initialize_wind_footprints(
         fill_value=0.0,
     )
     root[WIND_VARIABLE].attrs["_ARRAY_DIMENSIONS"] = ["event", "lat", "lon"]
+    root[WIND_VARIABLE].attrs["coordinates"] = "year"
     root.create_dataset(
         "computed",
         data=np.zeros(len(event_ids), dtype=bool),
+        chunks=(1,),
     )
     root["computed"].attrs["_ARRAY_DIMENSIONS"] = ["event"]
     _write_coordinate(root, "event", _unicode_array(event_ids), ["event"])
@@ -226,348 +141,60 @@ def initialize_wind_footprints(
     return WindFootprintSet.open(path)
 
 
-def compute_winds(
-    trackset: TrackSet,
-    grid: RegularGrid,
+def compute_footprints(
+    fields: WindFieldSet,
     *,
     output: WindFootprintSet | None = None,
-    profile: WindProfile = holland_1980,
-    interpolation_frequency: str = "1h",
-    interpolation_spacing_factor: float | None = None,
-    evaluation_radius_m: float = 1_000_000,
-    interpolated_tracks_path: str | Path | None = None,
-    storm_qc_path: str | Path | None = None,
-    n_workers: int = 1,
-    batch_size: int = 32,
 ) -> WindFootprintSet:
-    """Compute maximum wind footprints for every track in a TrackSet.
+    """Reduce final surface vectors using ``max_time(hypot(u, v))``.
 
-    With no ``output``, return an in-memory collection. With an initialized
-    store, write only the supplied tracks by matching ``track_id``.
-    This makes independent external event partitions safe to calculate.
+    Persisted inputs are read one timestep at a time. Existing scalar footprint
+    stores remain readable, but cannot be used as timestep input.
     """
 
-    _validate_parallel_options(n_workers, batch_size)
-    wind_speed_reference = trackset.require_wind_speed_reference()
-    include_prepared = interpolated_tracks_path is not None or storm_qc_path is not None
-    results = _iter_event_results(
-        trackset.iter_tracks(),
-        grid,
-        profile,
-        evaluation_radius_m,
-        wind_speed_reference,
-        interpolation_frequency,
-        interpolation_spacing_factor,
-        include_prepared,
-        n_workers=n_workers,
-        batch_size=batch_size,
-    )
+    from .fields import WindFieldSet
 
-    if output is None:
-        event_ids, years = _event_metadata(trackset)
-        fields = []
-        prepared_tracks = []
-        for event_id, footprint, prepared in results:
-            fields.append(footprint)
-            if prepared is not None:
-                prepared_tracks.append((event_id, prepared))
-        _write_qc_outputs(
-            prepared_tracks,
-            model_family=trackset.model_family,
-            interpolated_tracks_path=interpolated_tracks_path,
-            storm_qc_path=storm_qc_path,
-        )
-        array = (
-            np.stack(fields).astype(np.float32, copy=False)
-            if fields
-            else np.empty((0, *grid.shape), dtype=np.float32)
-        )
-        return WindFootprintSet(
-            dataset=_footprint_dataset(
-                array,
-                event_ids,
-                years,
-                grid,
-                attrs={
-                    **trackset.footprint_metadata,
-                    "interpolation_frequency": interpolation_frequency,
-                    "interpolation_spacing_factor": interpolation_spacing_factor,
-                    "evaluation_radius_m": evaluation_radius_m,
-                    "wind_profile": getattr(profile, "__name__", type(profile).__name__),
-                },
-            )
-        )
+    if not isinstance(fields, WindFieldSet):
+        raise TypeError("fields must be a WindFieldSet of surface timesteps")
+    fields.require_complete()
+    source = fields.data
+    root = None
+    if output is not None:
+        if not output.is_persisted:
+            raise ValueError("output must be an initialized Zarr WindFootprintSet")
+        _validate_grid(output.grid, fields.grid)
+        for name in ("event", "year"):
+            if not np.array_equal(output.data[name].values, source[name].values):
+                raise ValueError(f"Output store {name} coordinates must exactly match input")
+        if np.asarray(output.data["computed"].values).any():
+            raise ValueError("Footprints already exist in the output store")
+        root = zarr.open_group(output.path, mode="r+")
+        provenance = {key: value for key, value in source.attrs.items() if key != "wind_field_format"}
+        _set_provenance(root, provenance)
 
-    _validate_store_for_tracks(output, trackset, grid)
-    assert output.path is not None
-    event_indices = {event_id: index for index, event_id in enumerate(output.event_ids)}
-    computed = np.asarray(output.data["computed"].values)
-    requested = trackset.track_ids.to_numpy(dtype=str)
-    already_computed = [event_id for event_id in requested if computed[event_indices[event_id]]]
-    if already_computed:
-        raise ValueError(f"Footprints already exist for events: {already_computed[:5]}")
-
-    root = zarr.open_group(output.path, mode="r+")
-    _set_wind_provenance(
-        root,
-        profile=profile,
-        interpolation_frequency=interpolation_frequency,
-        interpolation_spacing_factor=interpolation_spacing_factor,
-        evaluation_radius_m=evaluation_radius_m,
-    )
-    prepared_tracks = []
-    for event_id, footprint, prepared in results:
-        event_index = event_indices[event_id]
-        root[WIND_VARIABLE][event_index] = footprint
-        root["computed"][event_index] = True
-        if prepared is not None:
-            prepared_tracks.append((event_id, prepared))
-
-    _write_qc_outputs(
-        prepared_tracks,
-        model_family=trackset.model_family,
-        interpolated_tracks_path=interpolated_tracks_path,
-        storm_qc_path=storm_qc_path,
-    )
-    return output
-
-
-def downscale_winds(
-    input_footprints: WindFootprintSet,
-    *,
-    method: Any,
-    output: WindFootprintSet | None = None,
-) -> WindFootprintSet:
-    """Apply a static grid-aligned downscaling method to wind footprints."""
-
-    input_footprints.require_complete()
-    if not callable(method):
-        raise TypeError("method must be a callable that returns grid-aligned factors")
-    factors = np.asarray(method(input_footprints.grid), dtype=np.float32)
-    if factors.shape != input_footprints.grid.shape:
-        raise ValueError("Downscaling factors must have the footprint grid shape")
-    if not np.isfinite(factors).all() or (factors < 0).any():
-        raise ValueError("Downscaling factors must be finite and non-negative")
-
-    if output is None:
-        data = input_footprints.data
-        fields = np.asarray(data[WIND_VARIABLE].values, dtype=np.float32) * factors
-        return WindFootprintSet(
-            dataset=_footprint_dataset(
-                fields,
-                    input_footprints.event_ids,
-                    data["year"].values,
-                    input_footprints.grid,
-                    attrs={
-                        **data.attrs,
-                        "downscaling_method": type(method).__name__,
-                    },
-            )
-        )
-
-    _validate_store_matches_footprints(output, input_footprints)
-    assert output.path is not None
-    target_computed = np.asarray(output.data["computed"].values)
-    if target_computed.any():
-        raise ValueError("Surface output store already contains computed events")
-    source = input_footprints.data
-    root = zarr.open_group(output.path, mode="r+")
-    for event_index in range(len(input_footprints.event_ids)):
-        root[WIND_VARIABLE][event_index] = (
-            np.asarray(source[WIND_VARIABLE].isel(event=event_index).values) * factors
-        ).astype(np.float32)
-        root["computed"][event_index] = True
-    return output
-
-
-def _compute_event_footprint(
-    track: pd.DataFrame,
-    grid: RegularGrid,
-    *,
-    profile: WindProfile = holland_1980,
-    interpolation_frequency: str = "1h",
-    interpolation_spacing_factor: float | None = None,
-    evaluation_radius_m: float = 1_000_000,
-) -> np.ndarray:
-    """Compute one earth-relative event footprint from a raw track."""
-
-    prepared = _prepare_track_for_wind_evaluation(
-        track,
-        interpolation_frequency=interpolation_frequency,
-        interpolation_spacing_factor=interpolation_spacing_factor,
-        wind_speed_reference=WindSpeedReference.EARTH_RELATIVE,
-    )
-    return _evaluate_event_footprint(
-        prepared,
-        grid,
-        profile=profile,
-        evaluation_radius_m=evaluation_radius_m,
-        wind_speed_reference=WindSpeedReference.EARTH_RELATIVE,
-    )
-
-
-def _evaluate_event_footprint(
-    track: pd.DataFrame,
-    grid: RegularGrid,
-    *,
-    profile: WindProfile,
-    evaluation_radius_m: float,
-    wind_speed_reference: WindSpeedReference,
-) -> np.ndarray:
-    """Evaluate one prepared event track on a grid."""
-
-    if evaluation_radius_m <= 0:
-        raise ValueError("evaluation_radius_m must be positive")
-    if len(track) < 2:
-        return np.zeros(grid.shape, dtype=np.float32)
-
-    flat_grid = grid.flat_points
-    max_wind = np.zeros(grid.nlat * grid.nlon, dtype=np.float32)
-
-    for observation in track.itertuples(index=False):
-        indices = flat_grid.indices_within_radius(
-            observation.lat, observation.lon, evaluation_radius_m
-        )
-        if not len(indices):
-            continue
-        env_pressure_hpa = getattr(observation, "environmental_pressure_hpa", np.nan)
-        if pd.isna(env_pressure_hpa):
-            env_pressure_hpa = ENV_PRESSURE[observation.basin_id]
-        try:
-            speeds = evaluate_at_points(
-            flat_grid.lons[indices],
-            flat_grid.lats[indices],
-            eye_lon=observation.lon,
-            eye_lat=observation.lat,
-            max_wind_speed_ms=observation.max_wind_speed_ms,
-            radius_to_max_winds_m=observation.radius_to_max_winds_km * 1_000,
-            min_pressure_pa=observation.min_pressure_hpa * 100,
-            env_pressure_pa=float(env_pressure_hpa) * 100,
-            track_heading_deg=observation.translation_heading_deg,
-            translation_speed_ms=observation.translation_speed_ms,
-            wind_speed_reference=wind_speed_reference,
-            profile=profile,
-            )
-        except Exception as error:
-            logging.debug(f"\n{track}\n{error}")
-            speeds = np.zeros_like(max_wind, dtype=np.float32)
-        np.maximum.at(max_wind, indices, np.nan_to_num(speeds, nan=0.0))
-    return max_wind.reshape(grid.shape)
-
-
-def _prepare_track_for_wind_evaluation(
-    track: pd.DataFrame,
-    *,
-    interpolation_frequency: str,
-    interpolation_spacing_factor: float | None = None,
-    wind_speed_reference: WindSpeedReference,
-) -> pd.DataFrame:
-    """Interpolate a track and add motion and wind-frame QC fields."""
-
-    interpolated = interpolate_track(
-        track,
-        interpolation_frequency,
-        spacing_factor=interpolation_spacing_factor,
-    )
-    if len(interpolated) == 1:
-        result = interpolated.copy()
-        result["translation_heading_deg"] = 0.0
-        result["translation_speed_ms"] = 0.0
-        result["translation_acceleration_ms2"] = 0.0
-    else:
-        result = derive_track_motion(interpolated)
-
-    advective_wind_speed = (
-        result["translation_speed_ms"].to_numpy(dtype=float)
-        * ADVECTIVE_SPEED_FRACTION
-    )
-    maximum_wind_speed = result["max_wind_speed_ms"].to_numpy(dtype=float)
-    if wind_speed_reference == WindSpeedReference.EARTH_RELATIVE:
-        rotational_wind_speed = maximum_wind_speed - advective_wind_speed
-    elif wind_speed_reference == WindSpeedReference.EYE_RELATIVE:
-        rotational_wind_speed = maximum_wind_speed
-    else:
-        raise ValueError(f"cannot interpret {wind_speed_reference=}")
-    rotational_wind_nonpositive = rotational_wind_speed <= 0
-    chi = np.divide(
-        advective_wind_speed,
-        rotational_wind_speed,
-        out=np.full(len(result), np.inf, dtype=float),
-        where=~rotational_wind_nonpositive,
-    )
-    result["advective_wind_speed_ms"] = advective_wind_speed
-    result["rotational_max_wind_speed_ms"] = rotational_wind_speed
-    result["chi"] = chi
-    result["rotational_wind_nonpositive"] = rotational_wind_nonpositive
-    return result
-
-
-def _write_qc_outputs(
-    prepared_tracks: list[tuple[str, pd.DataFrame]],
-    *,
-    model_family: str | None,
-    interpolated_tracks_path: str | Path | None,
-    storm_qc_path: str | Path | None,
-) -> None:
-    """Optionally persist per-timestep and per-storm wind-generation QC."""
-
-    paths = [
-        Path(path)
-        for path in (interpolated_tracks_path, storm_qc_path)
-        if path is not None
-    ]
-    if not paths:
-        return
-
-    tables = [track for _, track in prepared_tracks]
-    if tables:
-        interpolated_tracks = pd.concat(tables, ignore_index=True)
-    else:
-        interpolated_tracks = pd.DataFrame()
-    interpolated_tracks = interpolated_tracks.drop(columns="geometry", errors="ignore")
-    interpolated_tracks["model_family"] = model_family
-
-    if storm_qc_path is not None:
-        storm_qc = _storm_qc_summary(interpolated_tracks)
-        storm_qc.to_parquet(storm_qc_path, index=False)
-    if interpolated_tracks_path is not None:
-        interpolated_tracks.to_parquet(interpolated_tracks_path, index=False)
-
-
-def _storm_qc_summary(interpolated_tracks: pd.DataFrame) -> pd.DataFrame:
-    if interpolated_tracks.empty:
-        return pd.DataFrame(
-            columns=[
-                "track_id",
-                "year",
-                "model_family",
-                "max_advective_wind_speed_ms",
-                "max_rotational_max_wind_speed_ms",
-                "max_chi",
-                "max_abs_translation_acceleration_ms2",
-                "n_nonpositive_rotational_wind_observations",
-            ]
-        )
-    summary = interpolated_tracks.assign(
-        abs_translation_acceleration_ms2=interpolated_tracks[
-            "translation_acceleration_ms2"
-        ].abs()
-    ).groupby("track_id", sort=False).agg(
-        year=("year", "first"),
-        model_family=("model_family", "first"),
-        max_advective_wind_speed_ms=("advective_wind_speed_ms", "max"),
-        max_rotational_max_wind_speed_ms=("rotational_max_wind_speed_ms", "max"),
-        max_chi=("chi", "max"),
-        max_abs_translation_acceleration_ms2=(
-            "abs_translation_acceleration_ms2",
-            "max",
-        ),
-        n_nonpositive_rotational_wind_observations=(
-            "rotational_wind_nonpositive",
-            "sum",
-        ),
-    )
-    return summary.reset_index()
+    maxima = []
+    for event_index, event_id in enumerate(fields.event_ids):
+        event = fields.get_event(event_id)
+        maximum = np.zeros(fields.grid.shape, dtype=np.float32)
+        for timestep in range(event.sizes["time"]):
+            u = np.asarray(event["u_east_ms"].isel(time=timestep).values)
+            v = np.asarray(event["v_north_ms"].isel(time=timestep).values)
+            speed = np.hypot(u, v)
+            if not np.isfinite(speed).all():
+                raise ValueError(f"Non-finite wind vectors for event {event_id!r}")
+            np.maximum(maximum, speed, out=maximum)
+        if root is None:
+            maxima.append(maximum)
+        else:
+            root[WIND_VARIABLE][event_index] = maximum
+            root["computed"][event_index] = True
+    if output is not None:
+        return output
+    array = np.stack(maxima) if maxima else np.empty((0, *fields.grid.shape), dtype=np.float32)
+    return WindFootprintSet(dataset=_footprint_dataset(
+        array, fields.event_ids, source["year"].values, fields.grid,
+        attrs={key: value for key, value in source.attrs.items() if key != "wind_field_format"},
+    ))
 
 
 def _event_metadata(trackset: TrackSet) -> tuple[np.ndarray, np.ndarray]:
@@ -621,32 +248,6 @@ def _validate_footprint_dataset(dataset: xr.Dataset) -> None:
         raise ValueError("Footprint dataset is missing grid_resolution_deg")
 
 
-def _validate_store_for_tracks(
-    output: WindFootprintSet,
-    trackset: TrackSet,
-    grid: RegularGrid,
-) -> None:
-    if not output.is_persisted:
-        raise ValueError("output must be an initialized Zarr WindFootprintSet")
-    _validate_grid(output.grid, grid)
-    available = set(output.event_ids)
-    missing = set(trackset.track_ids.astype(str)).difference(available)
-    if missing:
-        raise ValueError(f"Output store has no events: {sorted(missing)[:5]}")
-
-
-def _validate_store_matches_footprints(
-    output: WindFootprintSet, source: WindFootprintSet
-) -> None:
-    if not output.is_persisted:
-        raise ValueError("output must be an initialized Zarr WindFootprintSet")
-    _validate_grid(output.grid, source.grid)
-    if not np.array_equal(output.event_ids, source.event_ids):
-        raise ValueError("Output store events must exactly match input events")
-    if not np.array_equal(output.data["year"].values, source.data["year"].values):
-        raise ValueError("Output store years must exactly match input years")
-
-
 def _validate_grid(actual: RegularGrid, expected: RegularGrid) -> None:
     if (
         actual.shape != expected.shape
@@ -656,27 +257,13 @@ def _validate_grid(actual: RegularGrid, expected: RegularGrid) -> None:
         raise ValueError("Footprint store grid does not match the requested grid")
 
 
-def _set_wind_provenance(
-    root: zarr.Group,
-    *,
-    profile: WindProfile,
-    interpolation_frequency: str,
-    interpolation_spacing_factor: float | None,
-    evaluation_radius_m: float,
-) -> None:
-    """Record calculation settings, rejecting incompatible resumed writes."""
+def _set_provenance(root: zarr.Group, provenance: dict[str, Any]) -> None:
+    """Reject incompatible settings before writing any event data."""
 
-    provenance = {
-        "wind_profile": getattr(profile, "__name__", type(profile).__name__),
-        "interpolation_frequency": interpolation_frequency,
-        "interpolation_spacing_factor": interpolation_spacing_factor,
-        "evaluation_radius_m": evaluation_radius_m,
-    }
     for name, value in provenance.items():
-        existing = root.attrs.get(name)
-        if existing is not None and existing != value:
+        if name in root.attrs and root.attrs[name] != value:
             raise ValueError(
-                f"Footprint store has {name}={existing!r}, not requested {value!r}"
+                f"Wind store has {name}={root.attrs[name]!r}, not requested {value!r}"
             )
     root.attrs.update(provenance)
 

@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from malkus import TrackSet, TrackSource, WindSpeedReference
+from malkus import TrackSet, TrackSource, WindLevel, WindSpeedReference
 from malkus.tracks.schema import normalise_track_frame
 
 
@@ -20,6 +20,20 @@ def test_normalise_track_frame_wraps_longitudes():
     )
     normalised = normalise_track_frame(frame)
     assert normalised["lon"].tolist() == [-1.0, 179.0, -180.0]
+
+
+def test_wind_level_defaults_and_survives_reading_and_filtering(tmp_path, track_frame):
+    assert TrackSet(track_frame(), source="iris").wind_level == WindLevel.SURFACE
+    path = tmp_path / "tracks.parquet"
+    track_frame().to_parquet(path)
+    tracks = TrackSet.read_parquet(path, source="iris", wind_level="gradient")
+    assert tracks.wind_level == WindLevel.GRADIENT
+    assert tracks.filter_first_tracks(1).wind_level == WindLevel.GRADIENT
+    assert tracks.with_metadata(scenario="test").wind_level == WindLevel.GRADIENT
+    with pytest.raises(ValueError, match="wind_level TrackSet field"):
+        TrackSet(track_frame(), source="iris", metadata={"wind_level": "gradient"})
+    with pytest.raises(ValueError):
+        TrackSet(track_frame(), source="iris", wind_level="unknown")
 
 
 

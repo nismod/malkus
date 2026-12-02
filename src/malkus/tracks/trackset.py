@@ -11,6 +11,8 @@ import geopandas as gpd
 import pyarrow.parquet as pq
 from shapely.geometry import box
 
+from malkus.wind.levels import WindLevel
+
 from .schema import normalise_track_frame, validate_track_frame
 from .source import (
     IS_SYNTHETIC_BY_SOURCE,
@@ -26,6 +28,8 @@ class TrackSet:
 
     ``lat`` and ``lon`` are authoritative; ``geometry`` is regenerated from
     them in EPSG:4326 whenever a TrackSet is constructed.
+    ``wind_level`` describes input vmax independently of its earth/eye-relative
+    reference frame and defaults to nominal 10 m surface winds.
     """
 
     tracks: gpd.GeoDataFrame
@@ -34,10 +38,13 @@ class TrackSet:
     wind_speed_reference: WindSpeedReference | str | None = None
     is_synthetic: bool | None = None
     aoi: tuple[float, float, float, float] | None = None
+    wind_level: WindLevel | str = WindLevel.SURFACE
 
     def __post_init__(self) -> None:
-        if "is_synthetic" in self.metadata:
-            raise ValueError("Use the is_synthetic TrackSet field, not metadata")
+        for name in ("is_synthetic", "wind_level"):
+            if name in self.metadata:
+                raise ValueError(f"Use the {name} TrackSet field, not metadata")
+        object.__setattr__(self, "wind_level", WindLevel(self.wind_level))
         normalised = normalise_track_frame(self.tracks)
         validate_track_frame(normalised)
         tracks = gpd.GeoDataFrame(
@@ -99,6 +106,7 @@ class TrackSet:
         return (
             "TrackSet(\n"
             f"  source={self.source},\n"
+            f"  wind_level={self.wind_level},\n"
             f"  metadata={metadata_repr},\n"
             f"  is_synthetic={self.is_synthetic},\n"
             f"  aoi={self.aoi},\n"
@@ -116,6 +124,7 @@ class TrackSet:
         metadata: dict[str, Any] | None = None,
         source: TrackSource | str | None = None,
         wind_speed_reference: WindSpeedReference | str | None = None,
+        wind_level: WindLevel | str = WindLevel.SURFACE,
         is_synthetic: bool | None = None,
         bbox: tuple[float, float, float, float] | None = None,
         search_radius_deg: float | None = None,
@@ -174,6 +183,7 @@ class TrackSet:
                 {} if metadata is None else dict(metadata),
                 source=source,
                 wind_speed_reference=wind_speed_reference,
+                wind_level=wind_level,
                 is_synthetic=is_synthetic,
                 aoi=bbox,
             )
@@ -193,6 +203,7 @@ class TrackSet:
             {} if metadata is None else dict(metadata),
             source=source,
             wind_speed_reference=wind_speed_reference,
+            wind_level=wind_level,
             is_synthetic=is_synthetic,
             aoi=bbox,
         )
@@ -333,6 +344,7 @@ class TrackSet:
             self.metadata if metadata is None else metadata,
             source=self.source,
             wind_speed_reference=self.wind_speed_reference,
+            wind_level=self.wind_level,
             is_synthetic=self.is_synthetic,
             aoi=self.aoi,
         )
