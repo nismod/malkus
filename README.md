@@ -88,6 +88,21 @@ rp_maps.write_geotiffs("rp-maps")
 
 For a complete example, see [`scripts/trackset_to_rp_maps.py`](scripts/trackset_to_rp_maps.py).
 
+## Historical IBTrACS tracks
+
+IBTrACS is supported as `TrackSource.IBTRACS` (`"ibtracs"`). Its winds are
+interpreted as earth-relative, and `TrackSet` assigns `is_synthetic=False`.
+
+```python
+from malkus import TrackSet, TrackSource
+
+historical_tracks = TrackSet.read_parquet(
+    "data/in/tracks/global/"
+    "source-ibtracs_epoch-2020_scenario-none_gcm-none/tracks.geoparquet",
+    source=TrackSource.IBTRACS,
+)
+```
+
 ## Development
 
 Run the test suite with:

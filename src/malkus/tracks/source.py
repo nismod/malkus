@@ -1,4 +1,4 @@
-"""Source-model wind conventions for tropical-cyclone track catalogues."""
+"""Source types and wind conventions for tropical-cyclone track catalogues."""
 
 from enum import StrEnum
 
@@ -11,7 +11,7 @@ class WindSpeedReference(StrEnum):
 
 
 class TrackSource(StrEnum):
-    """Supported source model families with known wind conventions."""
+    """Supported observational and synthetic track sources with known wind conventions."""
 
     IBTRACS = "ibtracs"
     IRIS = "iris"
