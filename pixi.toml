@@ -23,6 +23,7 @@ matplotlib = "*"
 tqdm = "*"
 pytest = "*"
 jupyter = ">=1.1.1,<2"
+statsmodels = ">=0.15.0,<0.16"
 
 [pypi-dependencies]
 malkus = { path = ".", editable = true }

@@ -454,6 +454,8 @@ catalogue metadata. Run the shell runners from the repository root.
 | Entry point | Responsibility |
 |---|---|
 | [trackset_to_rp_maps.py](../scripts/trackset_to_rp_maps.py) | Load/filter tracks, compute footprints with optional timestep storage, calculate maps and export GeoTIFFs |
+| [calibrate.py](../scripts/calibrate.py) | Match hourly airport winds to NOAA observations and fit gradient height |
+| [plot_calibration.py](../scripts/plot_calibration.py) | Run calibration sensitivity checks and draw diagnostic figures |
 | [run_historic.sh](../scripts/run_historic.sh) | Run IBTrACS with temporal interpolation, then generate track plots and an accumulation animation |
 | [run_trackset.sh](../scripts/run_trackset.sh) | Run a canonical trackset using spatial interpolation, then generate the same plotting products |
 | [run_all_tracksets.sh](../scripts/run_all_tracksets.sh) | Discover canonical catalogues, invoke the per-trackset runner, and pool contemporary/future maps |
@@ -483,6 +485,39 @@ inside that buffer, it uses the full available raw track. Ranking with
 `--most-intense` and rendering use the same selected observations, so storms
 admitted by a larger wind-generation buffer remain plottable.
 
+### Airport calibration
+
+`calibration/isd.py` discovers regional stations, caches NOAA station-years,
+decodes routine sustained winds, and retains one report per UTC hour.
+`calibration/settings.py` defines `CalibrationSettings` and all shared model and
+sample-selection defaults. `calibrate.py` parses command-line overrides into
+one instance, saved with the run. Diagnostics and plotting reconstruct that
+instance from the saved settings. `calibration/height.py` holds `StationWindModel`,
+which prepares hourly tracks, uses the shared timestep iterator with a
+`PointCloud`, and samples model components at actual observation times.
+The grid worker reshapes the same iterator's flat vectors for storage.
+
+Calibration assigns production-cell roughness to the exact station coordinates.
+By default it selects passages within 200 km and fixes ±12-hour windows from track geometry.
+A common sample across candidate heights must contain at least three paired
+observations per event-station. Each pair has an equal-weight mean hourly log
+residual and a matched-peak log ratio.
+`fit_bias` uses a crossed event/station REML model; `zero_bias_height` interpolates
+a bracketed zero in log height. `calibrate` assembles the scan, peak comparison
+and verification fits. There is no automatic default-height update.
+See [calibration.md](calibration.md) for equations, defaults and output tables.
+
+`calibration/diagnostics.py` loads saved cases and reuses candidate station winds
+for the loss comparison. Distance, window and minimum-count checks share one
+set of point evaluations covering their combined windows. `fit_calibration` fits
+those cached predictions using the same common-sample and root-verification
+procedure as `calibrate`.
+`calibration/plots.py` renders eight diagnostic figures, individual station-event figures and an
+HTML gallery. `random_effects` computes crossed-model BLUPs and their prediction
+errors using the fitted covariance components. The observation-speed floor,
+distance, time window, minimum paired count and surface/gradient ratio have
+command-line overrides backed by the shared defaults in `settings.py`.
+
 ## 8. Extending and navigating the implementation
 
 A new radial model can be wrapped with
@@ -504,5 +539,5 @@ start with `hazard/rp_map.py`.
 Existing coverage follows these boundaries: catalogue/schema behaviour in
 `tests/test_trackset.py`, numerical components in the evaluation, interpolation
 and roughness tests, event storage and reduction in `test_fields.py` and
-`test_footprint.py`, statistics/export in `test_rp_map.py`, and the complete
-Python CLI in `test_pipeline_cli.py`.
+`test_footprint.py`, statistics/export in `test_rp_map.py`, and observation
+matching and calibration statistics in `test_calibration.py`.

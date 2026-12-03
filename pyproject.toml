@@ -16,5 +16,6 @@ dependencies = [
     "rasterio",
     "rioxarray",
     "matplotlib",
+    "statsmodels",
     "tqdm",
 ]

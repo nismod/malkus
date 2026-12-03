@@ -18,7 +18,7 @@ import pandas as pd
 import xarray as xr
 import zarr
 
-from malkus.hazard.grid.grid import RegularGrid
+from malkus.hazard.grid.grid import PointCloud, RegularGrid
 from malkus.tracks.trackset import TrackSet
 from malkus.wind.env_pressure import ENV_PRESSURE
 from malkus.wind.evaluate import evaluate_at_points
@@ -346,7 +346,8 @@ def _compute_event(
                 )
                 array.attrs.update({"_ARRAY_DIMENSIONS": ["time", "lat", "lon"], "units": "m s-1"})
         maximum = np.zeros(grid.shape, dtype=np.float32)
-        for timestep, (u, v) in enumerate(_iter_surface_vectors(track, grid, evaluator, factors, evaluation_radius_m)):
+        for timestep, (u, v) in enumerate(_iter_surface_vectors(track, grid.flat_points, evaluator, factors, evaluation_radius_m)):
+            u, v = u.reshape(grid.shape), v.reshape(grid.shape)
             if group is not None:
                 group["u_east_ms"][timestep] = u
                 group["v_north_ms"][timestep] = v
@@ -359,14 +360,13 @@ def _compute_event(
 
 
 def _iter_surface_vectors(
-    track: pd.DataFrame, grid: RegularGrid, evaluator: Callable,
+    track: pd.DataFrame, points: PointCloud, evaluator: Callable,
     factors: np.ndarray | None, evaluation_radius_m: float,
 ) -> Iterator[tuple[np.ndarray, np.ndarray]]:
     """Yield surface vectors, substituting a zero field for any failed timestep."""
 
-    points = grid.flat_points
     for observation in track.itertuples(index=False):
-        u = np.zeros(grid.nlat * grid.nlon, dtype=np.float32)
+        u = np.zeros(len(points.lats), dtype=np.float32)
         v = np.zeros_like(u)
         try:
             indices = points.indices_within_radius(observation.lat, observation.lon, evaluation_radius_m)
@@ -395,5 +395,5 @@ def _iter_surface_vectors(
                 "Wind evaluation failed for event %r at %s; using zero vectors: %s",
                 observation.track_id, observation.time_utc, error,
             )
-        yield u.reshape(grid.shape), v.reshape(grid.shape)
+        yield u, v
 

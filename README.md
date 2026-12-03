@@ -53,7 +53,7 @@ trackset = TrackSet.read_parquet(
 surface_roughness = SurfaceRoughness(
     land_cover_path="land-cover.tif",
     mapping_path="roughness.csv",
-    gradient_height_m=18.0,  # existing default; calibration will be added later
+    gradient_height_m=18.0,  # production default; review calibration before changing
 )
 wind_timesteps = initialize_wind_fields("wind-timesteps.zarr", trackset, grid)
 wind_footprints = compute_winds(
@@ -156,6 +156,39 @@ return periods of 5, 10 and 20 years. Use `--tracks` for a filtered catalogue
 or `--interp-temp-freq` to change the temporal sampling. Outputs go under
 `data/out/historic/`, with the interpolation frequency included in filenames.
 Run `scripts/run_historic.sh --help` for the other options.
+
+## Calibrating gradient height
+
+Run the airport-observation calibration with:
+
+```bash
+pixi run python scripts/calibrate.py
+```
+
+This uses hourly model winds from regional IBTrACS tracks and cached NOAA ISD
+observations. Shared defaults in `src/malkus/calibration/settings.py` select
+passages within 200 km, a ±12-hour window and at least three valid paired observations.
+Use `--max-distance-km`, `--window-hours`, `--minimum-observations` and
+`--observation-floor-ms` to override the selection thresholds for a run.
+Every paired hour counts equally. Both mean log bias and matched event peaks
+are fitted; `--response peak` selects the peak estimate as primary.
+Calibration defaults to `surf_to_grad=0.85`.
+Results go to `data/out/calibration/lesser-antilles/`; fitted heights do not
+automatically change production defaults.
+See [calibration.md](docs/calibration.md) for settings and outputs.
+
+Generate the diagnostic plots and selection-sensitivity checks:
+
+```bash
+pixi run python scripts/plot_calibration.py \
+  data/out/calibration/lesser-antilles --run-sensitivity
+```
+
+The PNG/PDF figures and `plots.html` gallery are saved alongside the results.
+Standard figures are 9 × 6 inches; plot 8 is a larger station-event residual
+matrix with small square cells. Individual station-event plots use common limits
+of ±30 hours and 0–30 m/s, and are saved under
+`event_station_panels/`, with its own HTML index.
 
 ## Development
 
