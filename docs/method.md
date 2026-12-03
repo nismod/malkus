@@ -242,18 +242,22 @@ $$
 \frac{V^2}{r}+fV=\frac{1}{\rho}\frac{\mathrm{d}p}{\mathrm{d}r}.
 $$
 
-The resulting conventional expression is
+Solving for the cyclonic wind speed and clipping negative values to zero gives
 
 $$
-V_{\mathrm{bal}}(r)=
+G_g(r)=
+\max\left[
+0,\;
 \sqrt{
 \frac{B\Delta p}{\rho}Q(r)e^{-Q(r)}
 +\left(\frac{fr}{2}\right)^2
 }
--\frac{fr}{2}.
+-\frac{fr}{2}
+\right],
+\qquad r>0.
 $$
 
-### 4.2 Constants and the equation actually evaluated
+### 4.2 Constants and normalisation
 
 [profiles.py](../src/malkus/wind/profiles.py) uses a single density per timestep,
 estimated from the central pressure with a fixed temperature:
@@ -278,29 +282,42 @@ f=\left|2\Omega\sin\phi_c\right|,
 B=\frac{e\rho\left(V_m^2+fV_mR_m\right)}{\Delta p}.
 $$
 
-The **current executable radial wind expression** is
+Substituting this shape parameter into the wind equation gives the profile
+directly in terms of the prescribed gradient wind speed $V_m$:
 
 $$
 G_g(r)=
 \max\left[
 0,\;
 \sqrt{
-\frac{
-B\Delta p\,Q(r)e^{-Q(r)}+r^2f^2/4
-}{\rho}
+\left(V_m^2+fV_mR_m\right)
+\left(\frac{R_m}{r}\right)^B
+\exp\left[1-\left(\frac{R_m}{r}\right)^B\right]
++\left(\frac{fr}{2}\right)^2
 }
--\frac{rf}{2}
+-\frac{fr}{2}
 \right],
 \qquad r>0.
 $$
 
-The density division in this expression includes the Coriolis-squared term.
-In the conventional gradient-balance expression above, density divides only the
-pressure-gradient contribution. This is a dimensional inconsistency in the
-current kernel, and the two numerical expressions differ when $f\ne0$.
-Consequently the implemented $B$ does not guarantee $G_g(R_m)=V_m$ away
-from the equator. The displayed executable expression records the current
-behaviour rather than silently substituting the conventional equation.
+Pressure deficit and air density enter this form through $B$.
+
+At $r=R_m$, $Q=1$, so this choice of $B$ gives
+
+$$
+\frac{B\Delta p}{e\rho}=V_m^2+fV_mR_m,
+\qquad
+G_g(R_m)=
+\sqrt{V_m^2+fV_mR_m+\left(\frac{fR_m}{2}\right)^2}
+-\frac{fR_m}{2}
+=V_m.
+$$
+
+The normalisation therefore sets the gradient wind speed at the supplied
+$R_m$ to $V_m$ at every latitude. When $f=0$, $R_m$ is also the exact radius
+of maximum wind. With nonzero $f$, the maximum can lie inside $R_m$;
+identifying $R_m$ with the exact maximum-wind radius uses the cyclostrophic
+approximation.
 
 The Holland kernel clips negative radial profile speeds to zero. The point
 evaluator sets rotation to zero at $r=0$, avoiding evaluation of the singular
@@ -673,8 +690,7 @@ return-period curve of a merged event catalogue.
   interpolated track parameters. The model adds asymmetry through background
   advection and spatial roughness.
 - Temperature and the timestep air density are spatially constant within each
-  radial profile. The current Coriolis-density placement in the Holland kernel
-  is documented explicitly in Section 4.2.
+  radial profile.
 - Surface roughness is static and local. There is no resolved upstream fetch,
   internal boundary-layer adjustment, stability correction, displacement height,
   or wind-dependent sea-surface roughness.

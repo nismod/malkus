@@ -55,7 +55,10 @@ def _holland_1980(
     env_pressure_pa: float,
     lat_deg: float,
 ) -> np.ndarray:
-    """Return gradient-level Holland (1980) winds from gradient-level vmax."""
+    """Return gradient-level Holland (1980) winds from gradient-level vmax.
+
+    The shape parameter normalises the speed at ``r_max_m`` to ``v_max_ms``.
+    """
 
     molar_mass_air = 0.02897
     gas_constant = 8.314
@@ -68,16 +71,10 @@ def _holland_1980(
         v_max_ms**2 * np.e * density
         + coriolis * v_max_ms * r_max_m * np.e * density
     ) / pressure_deficit
-    winds = np.sqrt(
-        (
-            (r_max_m / r_m) ** beta
-            * beta
-            * pressure_deficit
-            * np.exp(-(r_max_m / r_m) ** beta)
-            + r_m**2 * coriolis**2 / 4
-        )
-        / density
-    ) - coriolis * r_m / 2
+    scaled_radius = (r_max_m / r_m) ** beta
+    pressure_term = beta * pressure_deficit / density * scaled_radius * np.exp(-scaled_radius)
+    half_coriolis_radius = coriolis * r_m / 2
+    winds = np.sqrt(pressure_term + half_coriolis_radius**2) - half_coriolis_radius
     return np.clip(winds, 0, None)
 
 

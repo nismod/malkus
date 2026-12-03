@@ -129,13 +129,15 @@ def test_eye_is_finite_and_high_vmax_conversion_is_not_capped(point_kwargs):
     assert speeds[1] > 0
 
 
-def test_direct_holland_calls_are_gradient_quantities():
+@pytest.mark.parametrize("lat_deg", [-45.0, 0.0, 45.0])
+@pytest.mark.parametrize("min_pressure_pa", [85_000.0, 94_000.0, 100_000.0])
+def test_direct_holland_calls_are_gradient_quantities(lat_deg, min_pressure_pa):
     assert holland_1980.wind_level == WindLevel.GRADIENT
     winds = holland_1980(
         np.array([30_000.0]), v_max_ms=60.0, r_max_m=30_000.0,
-        min_pressure_pa=94_000.0, env_pressure_pa=100_830.0, lat_deg=0.0,
+        min_pressure_pa=min_pressure_pa, env_pressure_pa=100_830.0, lat_deg=lat_deg,
     )
-    assert winds[0] == pytest.approx(60.0)
+    assert winds[0] == pytest.approx(60.0, rel=1e-12)
 
 
 def test_point_evaluation_uses_input_wind_reference_for_rotational_profile():

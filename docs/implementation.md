@@ -157,7 +157,11 @@ and approximations are described in [method.md](method.md).
 descriptor. It carries `function`, `wind_level` and a diagnostic `name`.
 Its input vmax and returned radial speeds share its declared native level.
 The built-in `holland_1980` wraps the Numba-compiled `_holland_1980` kernel and
-declares gradient level.
+declares gradient level. It solves gradient-wind balance for the Holland pressure
+profile, with air density in the pressure-gradient contribution and a separate
+Coriolis-squared contribution. Its shape parameter sets the gradient wind speed
+at the supplied radius `r_max_m` to `v_max_ms`. Constants, equations and the
+radius normalisation are described in [method.md](method.md#4-holland-1980-radial-profile).
 
 [evaluate.py](../src/malkus/wind/evaluate.py) contains `evaluate_at_points`, the
 numerical calculation for one eye position and equal-length one-dimensional
