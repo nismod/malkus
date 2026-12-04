@@ -53,7 +53,6 @@ trackset = TrackSet.read_parquet(
 surface_roughness = SurfaceRoughness(
     land_cover_path="land-cover.tif",
     mapping_path="roughness.csv",
-    gradient_height_m=18.0,  # production default; review calibration before changing
 )
 wind_timesteps = initialize_wind_fields("wind-timesteps.zarr", trackset, grid)
 wind_footprints = compute_winds(

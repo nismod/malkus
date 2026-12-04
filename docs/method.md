@@ -7,27 +7,107 @@ prescribed cyclone track; it does not evolve the cyclone dynamically.
 Coordinates and headings are converted to radians for trigonometric evaluation;
 angles carrying a degree symbol are expressed in degrees.
 
-The calculation order is
+The calculation proceeds from individual track observations to event footprints
+and then to return-period maps. Each storm track is first interpolated in time
+or distance, and its movement supplies a translation speed and heading. At each
+interpolated timestep, the eye position, maximum wind speed, radius to maximum
+winds and pressure determine a wind field at the evaluation locations. The
+wind-speed calculation can be summarised as:
 
 $$
+\begin{aligned}
 V_{\max,\mathrm{input}}
-\longrightarrow V_{\max,s}
+&\longrightarrow V_{\max,s}
 \longrightarrow V_{\mathrm{rot},s}
-\longrightarrow V_m
-\longrightarrow G(r)
-\longrightarrow D(\mathbf{x})\left[G(r)\widehat{\mathbf{t}}+d(r)\mathbf{a}_p\right]
+\longrightarrow V_{\mathrm{rot},\mathrm{nat}}
+\longrightarrow G(r)\\
+&\longrightarrow D(\mathbf{x})\left[G(r)\widehat{\mathbf{t}}+d(r)\mathbf{a}_{\mathrm{nat}}\right]
 \longrightarrow (u_s,v_s)
-\longrightarrow F_e(\mathbf{x})
-\longrightarrow W_T(\mathbf{x}).
+\longrightarrow W_s
+\end{aligned}
 $$
 
-Here $s$ denotes the surface, $g$ denotes gradient level, $e$ identifies an
-event, and $T$ is a return period. Surface winds are nominally at 10 m above
-ground. Gradient winds represent the vortex above the surface-friction layer.
-Their relationship to an actual height is parameterized, rather than obtained
-from a resolved atmospheric boundary layer.
-The rotational and background vectors are combined at the profile's native
-level, then multiplied by a common surface factor $D(\mathbf{x})$.
+Here $\mathbf{x}$ is an evaluation location, $t$ is time and $r$ is the distance
+from $\mathbf{x}$ to the current storm eye. Time and location arguments are
+suppressed in parts of the chain for readability. Subscripts $s$ and $g$ denote
+surface and gradient level; $\mathrm{nat}$ denotes the chosen wind profile's
+native level. The indices $e$ and $y$ identify a storm event and catalogue
+year, while $T$ is a return period in years. Bold symbols are vectors; the
+maximum-wind parameters, radial profile speeds and hazard-map values are
+scalars.
+
+Surface winds are nominally at 10 m above ground. Gradient winds represent the
+flow above the surface-friction layer. The gradient-reference height used for
+surface conversion is an effective model parameter, rather than a height
+obtained from a resolved atmospheric boundary layer.
+
+The stages to compute the surface winds are as follows:
+
+- **Express the supplied maximum at the surface.**
+   $V_{\max,\mathrm{input}}$ is the maximum wind reported by the track catalogue.
+   Its declared vertical level determines the conversion to $V_{\max,s}$.
+   Surface inputs need no level conversion; gradient inputs are divided by
+   $s_{\mathrm{sg}}=V_g/V_s$, the `surf_to_grad` multiplier.
+
+- **Separate rotation from the background flow.**
+   Storm motion supplies a reference surface background vector
+   $\mathbf{a}_s$ through the Lin–Chavas parameterization. For earth-relative
+   input maxima, subtract its untapered magnitude to obtain the surface
+   rotational maximum $V_{\mathrm{rot},s}$. Eye-relative inputs skip this
+   subtraction. This is a scalar approximation for separating the two
+   contributions to the supplied maximum.
+
+- **Evaluate the radial vortex profile.**
+   Convert $V_{\mathrm{rot},s}$ to the profile's native level to obtain the
+   maximum-wind parameter $V_{\mathrm{rot},\mathrm{nat}}$.
+   For the default Holland (1980) gradient-level profile,
+   $V_{\mathrm{rot},\mathrm{nat}}=s_{\mathrm{sg}}V_{\mathrm{rot},s}$.
+   Together with central and environmental pressures, latitude and the
+   radius-to-maximum-winds parameter, this sets $G(r)$: the rotational wind
+   speed at distance $r$ from the eye, at the profile's native level.
+
+- **Assemble the total surface vector.**
+   The unit vector $\widehat{\mathbf{t}}$ gives the local cyclonic tangential
+   direction, so $G(r)\widehat{\mathbf{t}}$ is the vortex velocity. The
+   background $\mathbf{a}_{\mathrm{nat}}$ is expressed at the same native level;
+   for a gradient profile,
+   $\mathbf{a}_{\mathrm{nat}}=s_{\mathrm{sg}}\mathbf{a}_s$. The
+   dimensionless taper $d(r)$ makes that background contribution decrease
+   with distance from the eye. Add the two vectors, then multiply their sum
+   by the dimensionless surface factor $D(\mathbf{x})$. With roughness
+   downscaling, $D$ depends on local roughness and the reference heights;
+   without an explicit downscaler it is $1/s_{\mathrm{sg}}$ for a gradient
+   profile. Surface-native profiles use $D=1$. The resulting $u_s$ and $v_s$
+   are earth-relative eastward and northward surface velocities.
+
+With the surface winds (for many events), we compute event footprints, annual
+maxima and then return period maps:
+
+$$
+\begin{aligned}
+W_s
+\longrightarrow F_e(\mathbf{x})
+\longrightarrow M_y(\mathbf{x})
+\longrightarrow W_T(\mathbf{x})
+\end{aligned}
+$$
+
+- **Reduce the timestep winds to an event footprint.**
+   Form the instantaneous surface speed $W_s(\mathbf{x},t)=\sqrt{u_s^2+v_s^2}$
+   from simultaneous vector components.  Then calculate the footprint,
+   $F_e(\mathbf{x})=\max_{t\in e}W_s(\mathbf{x},t)$ for each storm.  Every
+   evaluation location retains its own maximum over the event; these maxima can
+   occur at different times (the timestep vectors may also be saved).
+
+- **Convert the catalogue of footprints to return-period maps.**
+   Group events by catalogue year and take the largest footprint value at each
+   location to obtain $M_y(\mathbf{x})$, the annual maximum. Rank these annual
+   maxima and interpolate their empirical return periods to obtain
+   $W_T(\mathbf{x})$, the surface wind speed assigned to a $T$-year return period.
+   Its nominal annual exceedance probability is $1/T$, subject to the catalogue
+   exposure and empirical-range limitations described in section 8.
+
+The sections below expand on the above process.
 
 ## 1. Inputs, units and wind conventions
 
@@ -206,10 +286,10 @@ This subtraction uses the **untapered scalar magnitude** $A$. It is an
 approximation for separating the vortex and background from a supplied maximum;
 it is not a vector inversion of an observed wind field.
 
-The profile receives
+The profile receives the rotational maximum-wind parameter
 
 $$
-V_m=
+V_{\mathrm{rot},\mathrm{nat}}=
 \begin{cases}
 s_{\mathrm{sg}}V_{\mathrm{rot},s},&\text{gradient-native profile},\\
 V_{\mathrm{rot},s},&\text{surface-native profile}.
@@ -222,7 +302,7 @@ and translation speed of $5\ \mathrm{m\,s^{-1}}$ give
 $$
 A=2.8\ \mathrm{m\,s^{-1}},
 \qquad
-V_m=\frac{1}{0.85}(50-2.8)
+V_{\mathrm{rot},\mathrm{nat}}=\frac{1}{0.85}(50-2.8)
 \simeq55.53\ \mathrm{m\,s^{-1}}
 $$
 
@@ -231,6 +311,11 @@ and rotational winds are set to zero. The background follows the same native-lev
 conversion and surface scaling used when rotation is present.
 
 ## 4. Holland (1980) radial profile
+
+Holland (1980) is gradient-native, so the overview's radial speed $G(r)$ is
+written $G_g(r)$ in this section. Its input $V_{\mathrm{rot},\mathrm{nat}}$ is
+the gradient-level rotational maximum-wind parameter, passed as `v_max_ms` in
+the code.
 
 ### 4.1 Pressure and gradient-wind interpretation
 
@@ -291,18 +376,19 @@ $$
 \qquad
 f=\left|2\Omega\sin\phi_c\right|,
 \qquad
-B=\frac{e\rho\left(V_m^2+fV_mR_m\right)}{\Delta p}.
+B=\frac{e\rho\left(V_{\mathrm{rot},\mathrm{nat}}^2+fV_{\mathrm{rot},\mathrm{nat}}R_m\right)}{\Delta p}.
 $$
 
 Substituting this shape parameter into the wind equation gives the profile
-directly in terms of the prescribed gradient wind speed $V_m$:
+directly in terms of the prescribed gradient-level rotational parameter
+$V_{\mathrm{rot},\mathrm{nat}}$:
 
 $$
 G_g(r)=
 \max\left[
 0,\;
 \sqrt{
-\left(V_m^2+fV_mR_m\right)
+\left(V_{\mathrm{rot},\mathrm{nat}}^2+fV_{\mathrm{rot},\mathrm{nat}}R_m\right)
 \left(\frac{R_m}{r}\right)^B
 \exp\left[1-\left(\frac{R_m}{r}\right)^B\right]
 +\left(\frac{fr}{2}\right)^2
@@ -317,25 +403,26 @@ Pressure deficit and air density enter this form through $B$.
 At $r=R_m$, $Q=1$, so this choice of $B$ gives
 
 $$
-\frac{B\Delta p}{e\rho}=V_m^2+fV_mR_m,
+\frac{B\Delta p}{e\rho}=V_{\mathrm{rot},\mathrm{nat}}^2+fV_{\mathrm{rot},\mathrm{nat}}R_m,
 \qquad
 G_g(R_m)=
-\sqrt{V_m^2+fV_mR_m+\left(\frac{fR_m}{2}\right)^2}
+\sqrt{V_{\mathrm{rot},\mathrm{nat}}^2+fV_{\mathrm{rot},\mathrm{nat}}R_m+\left(\frac{fR_m}{2}\right)^2}
 -\frac{fR_m}{2}
-=V_m.
+=V_{\mathrm{rot},\mathrm{nat}}.
 $$
 
 The normalisation therefore sets the gradient wind speed at the supplied
-$R_m$ to $V_m$ at every latitude. When $f=0$, $R_m$ is also the exact radius
-of maximum wind. With nonzero $f$, the maximum can lie inside $R_m$;
+$R_m$ to $V_{\mathrm{rot},\mathrm{nat}}$ at every latitude. When $f=0$,
+$R_m$ is also the exact radius of maximum wind. With nonzero $f$, the maximum
+can lie inside $R_m$;
 identifying $R_m$ with the exact maximum-wind radius uses the cyclostrophic
 approximation.
 
 The Holland kernel clips negative radial profile speeds to zero. The point
 evaluator sets rotation to zero at $r=0$, avoiding evaluation of the singular
 radius expression. A direct call to `holland_1980(...)` takes gradient-level
-$V_m$ and returns gradient-level speeds; it performs no surface conversion or
-advection addition.
+$V_{\mathrm{rot},\mathrm{nat}}$ and returns gradient-level speeds; it performs
+no surface conversion or advection addition.
 
 ### 4.3 Environmental pressure
 
@@ -421,17 +508,16 @@ approximation. The code does not solve a full two-layer roughness-adjustment
 model such as the one discussed by
 [Wieringa (1986)](https://rmets.onlinelibrary.wiley.com/doi/10.1002/qj.49711247316).
 
-The defaults are
+The surface height defaults to $z_s=10\ \mathrm{m}$. The gradient-reference
+height default is declared once as `DEFAULT_GRADIENT_HEIGHT_M` in
+[levels.py](../src/malkus/wind/levels.py). The power-law helper,
+`surface_roughness_factors`, `SurfaceRoughness` and the wind-generation command
+line all use this shared value. Shell runners inherit it unless
+`--gradient-height-m` or the bulk runner's `GRADIENT_HEIGHT_M` environment
+variable supplies an override.
 
-$$
-z_s=10\ \mathrm{m},
-\qquad
-z_g=18\ \mathrm{m}.
-$$
-
-**The 18 m gradient-reference height is an uncalibrated implementation default.**
-It is not an established physical height of friction-free cyclone flow.
-Calibration of this parameter is future work.
+The gradient-reference height is an effective model parameter; it does not
+prescribe a physical boundary-layer depth.
 
 For $z_g>z_s>\overline{z_0}>0$, the factor lies between zero and one. The
 implementation validates positive finite heights and roughness and finite
@@ -541,11 +627,15 @@ this grid-generator cutoff.
 The background vector at the profile's native level is
 
 $$
-\mathbf{a}_p(t)=\begin{cases}
+\mathbf{a}_{\mathrm{nat}}(t)=\begin{cases}
 s_{\mathrm{sg}}\mathbf{a}_s(t),&\text{gradient-native profile},\\
 \mathbf{a}_s(t),&\text{surface-native profile}.
 \end{cases}
 $$
+
+For Holland (1980), $\mathbf{a}_{\mathrm{nat}}=\mathbf{a}_g$.
+Its eastward and northward components are written $a_{\mathrm{nat},u}$ and
+$a_{\mathrm{nat},v}$ below.
 
 The final saved surface vector at each timestep is
 
@@ -558,7 +648,7 @@ D(\mathbf{x})
 \left[
 G(r,t)\widehat{\mathbf{t}}(\mathbf{x},t)
 +
-d(r)\mathbf{a}_p(t)
+d(r)\mathbf{a}_{\mathrm{nat}}(t)
 \right].
 }
 $$
@@ -566,9 +656,9 @@ $$
 Equivalently,
 
 $$
-u_s=D\left[G\sin\theta+d(r)a_{p,u}\right],
+u_s=D\left[G\sin\theta+d(r)a_{\mathrm{nat},u}\right],
 \qquad
-v_s=D\left[G\cos\theta+d(r)a_{p,v}\right]
+v_s=D\left[G\cos\theta+d(r)a_{\mathrm{nat},v}\right]
 $$
 
 within the evaluation radius, with zero components outside it. The surface
@@ -732,7 +822,7 @@ return-period curve of a merged event catalogue.
 - $s_{\mathrm{sg}}=1/0.85$ is the default configurable surface-to-gradient
   multiplier; it is not itself a
   calibrated height or a land-cover-dependent reduction. The gradient-reference
-  height used by roughness downscaling still requires calibration.
+  height is a separate effective parameter of the roughness downscaling.
 - Temporal and spatial sampling, grid resolution, the evaluation cutoff and the
   empirical handling of missing years affect the resulting hazard estimates.
 

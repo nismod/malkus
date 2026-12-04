@@ -215,7 +215,10 @@ For gradient profiles, the reference surface background is multiplied by
 `surf_to_grad` before vector addition. The common surface factor then scales
 both rotation and background; its value is also applied when rotation is zero.
 
-The default gradient-reference height is 18 m and remains uncalibrated.
+The API and command line share `DEFAULT_GRADIENT_HEIGHT_M` from
+[levels.py](../src/malkus/wind/levels.py); shell runners forward explicit
+overrides and otherwise inherit that default. See the
+[reference-height configuration](method.md#52-implemented-power-law).
 `wind/downscale/pbl.py` is currently empty; active downscaling is implemented
 in the roughness module.
 

@@ -16,7 +16,7 @@ from malkus.calibration.height import (
 )
 from malkus.calibration.settings import CalibrationSettings
 from malkus.wind.downscale.roughness import power_law_scale_factors
-from malkus.wind.levels import DEFAULT_SURF_TO_GRAD
+from malkus.wind.levels import DEFAULT_GRADIENT_HEIGHT_M, DEFAULT_SURF_TO_GRAD
 
 
 @pytest.fixture
@@ -140,7 +140,7 @@ def test_point_winds_match_saved_grid_vectors_and_do_not_interpolate_failures(tr
     assert stations.roughness_length_m.tolist() == [0.03, 0.5]
     tracks = TrackSet(track_frame(), source="iris")
     model = StationWindModel.from_trackset(tracks, stations)
-    vectors = model.vectors(18)
+    vectors = model.vectors(DEFAULT_GRADIENT_HEIGHT_M)
     fields = initialize_wind_fields(tmp_path / "vectors.zarr", tracks, grid)
     compute_winds(tracks, grid, timestep_output=fields, downscaling=lambda grid: power_law_scale_factors(z0))
     event = fields.get_event("storm-1")

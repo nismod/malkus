@@ -4,7 +4,8 @@ import rasterio
 from rasterio.transform import from_bounds
 
 from malkus import RegularGrid, surface_roughness_factors
-from malkus.wind.downscale.roughness import roughness_from_land_cover
+from malkus.wind.downscale.roughness import power_law_scale_factors, roughness_from_land_cover
+from malkus.wind.levels import DEFAULT_GRADIENT_HEIGHT_M
 
 
 def test_land_cover_mapping_is_averaged_onto_grid(tmp_path):
@@ -38,3 +39,4 @@ def test_land_cover_mapping_is_averaged_onto_grid(tmp_path):
     assert roughness[0, 0] == 0.0003
     assert roughness[1, 0] == 0.1
     assert np.isfinite(factors).all()
+    np.testing.assert_allclose(factors, power_law_scale_factors(roughness, z2=DEFAULT_GRADIENT_HEIGHT_M))

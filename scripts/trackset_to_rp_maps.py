@@ -21,7 +21,7 @@ from malkus import (
     initialize_wind_footprints,
     return_period_maps,
 )
-from malkus.wind.levels import DEFAULT_SURF_TO_GRAD, validate_surf_to_grad
+from malkus.wind.levels import DEFAULT_GRADIENT_HEIGHT_M, DEFAULT_SURF_TO_GRAD, validate_surf_to_grad
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -40,7 +40,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--input-wind-level", choices=[level.value for level in WindLevel], default="surface")
     parser.add_argument("--surf-to-grad", type=float, default=DEFAULT_SURF_TO_GRAD,
                         help=f"Surface-to-gradient multiplier Vgradient / Vsurface (default: 1/0.85 = {DEFAULT_SURF_TO_GRAD:g})")
-    parser.add_argument("--gradient-height-m", type=float, default=18.0, help="Uncalibrated gradient height (default: 18 m)")
+    parser.add_argument("--gradient-height-m", type=float, default=DEFAULT_GRADIENT_HEIGHT_M,
+                        help=f"Gradient-reference height in metres (default: {DEFAULT_GRADIENT_HEIGHT_M:g} m)")
     parser.add_argument("--rp-maps", type=Path, required=True, help="Output return-period-map Zarr store")
     parser.add_argument("--rp-geotiffs", type=Path, required=True, help="Output GeoTIFF directory")
     parser.add_argument("--max-cpus", type=int, default=1, help="Maximum worker processes (default: 1)")

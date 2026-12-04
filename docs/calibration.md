@@ -130,9 +130,10 @@ winds or sampling, rather than a uniform speed bias. Roots are never
 extrapolated beyond the candidate range or replaced by a boundary minimum.
 
 The fitted height is an effective model parameter. It is not automatically
-written into production settings. The production roughness height remains
-18 m, separate from the fitted calibration height. Production and calibration
-share the surface-to-gradient multiplier default of `1 / 0.85`.
+written into production settings. Production uses the
+[shared gradient-reference height](method.md#52-implemented-power-law), which
+can be overridden for a run. Production and calibration share the
+surface-to-gradient multiplier default of `1 / 0.85`.
 
 ## Results
 

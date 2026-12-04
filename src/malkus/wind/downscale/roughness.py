@@ -10,12 +10,15 @@ from rasterio.warp import reproject
 from rasterio.windows import Window, from_bounds as window_from_bounds
 
 from malkus.hazard.grid.grid import RegularGrid
+from malkus.wind.levels import DEFAULT_GRADIENT_HEIGHT_M
 
 
 ROUGHNESS_MAPPING_COLUMNS = frozenset({"glob_cover_2009_id", "roughness_length_m"})
 
 
-def power_law_scale_factors(z0: np.ndarray, z1: float = 10.0, z2: float = 18.0) -> np.ndarray:
+def power_law_scale_factors(
+    z0: np.ndarray, z1: float = 10.0, z2: float = DEFAULT_GRADIENT_HEIGHT_M,
+) -> np.ndarray:
     """Scale wind at height ``z2`` to height ``z1`` using Wieringa's power law."""
 
     z0 = np.asarray(z0, dtype=float)
@@ -108,7 +111,7 @@ def surface_roughness_factors(
     grid: RegularGrid,
     *,
     surface_height_m: float = 10.0,
-    gradient_height_m: float = 18.0,
+    gradient_height_m: float = DEFAULT_GRADIENT_HEIGHT_M,
 ) -> np.ndarray:
     """Return grid-aligned factors for downscaling gradient winds to the surface."""
 
@@ -119,8 +122,8 @@ def surface_roughness_factors(
 class SurfaceRoughness:
     """Map land cover to gradient-to-surface factors for the total wind.
 
-    The default 18 m gradient height is uncalibrated. Rotation and the
-    gradient-equivalent Lin--Chavas background share the same surface factor.
+    Rotation and the gradient-equivalent Lin--Chavas background share the
+    same surface factor.
     """
 
     def __init__(
@@ -129,7 +132,7 @@ class SurfaceRoughness:
         mapping_path: str | Path,
         *,
         surface_height_m: float = 10.0,
-        gradient_height_m: float = 18.0,
+        gradient_height_m: float = DEFAULT_GRADIENT_HEIGHT_M,
     ) -> None:
         self.land_cover_path = str(land_cover_path)
         self.mapping_path = str(mapping_path)

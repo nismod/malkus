@@ -13,9 +13,9 @@
 # Set BBOX to four whitespace-separated coordinates: west south east north.
 # NAME, LAND_COVER, ROUGHNESS_MAPPING, MAX_CPUS, and INTERP_DIST_FACTOR can also
 # be overridden through environment variables.
-# INPUT_WIND_LEVEL and GRADIENT_HEIGHT_M default to surface and 18 m.
+# INPUT_WIND_LEVEL defaults to surface.
 # SURF_TO_GRAD inherits Python's Vgradient / Vsurface default, 1 / 0.85.
-# The gradient height has not yet been calibrated.
+# GRADIENT_HEIGHT_M inherits Python's shared gradient-reference height.
 
 # Example usage:
 # $ NAME="mur" TRACK_ROOT="data/in/tracks/mur" BBOX="56.79 -20.84 58.37 -19.59" ./scripts/run_all_tracksets.sh
@@ -40,11 +40,16 @@ ROUGHNESS_MAPPING="${ROUGHNESS_MAPPING:-data/in/land_cover/land_cover_to_surface
 OUTPUT_DIR="${OUTPUT_DIR:-data/out}"
 INPUT_WIND_LEVEL="${INPUT_WIND_LEVEL:-surface}"
 SURF_TO_GRAD="${SURF_TO_GRAD:-}"
-GRADIENT_HEIGHT_M="${GRADIENT_HEIGHT_M:-18}"
+GRADIENT_HEIGHT_M="${GRADIENT_HEIGHT_M:-}"
 
 SURF_TO_GRAD_ARGS=()
 if [[ -n "$SURF_TO_GRAD" ]]; then
     SURF_TO_GRAD_ARGS=(--surf-to-grad "$SURF_TO_GRAD")
+fi
+
+GRADIENT_HEIGHT_ARGS=()
+if [[ -n "$GRADIENT_HEIGHT_M" ]]; then
+    GRADIENT_HEIGHT_ARGS=(--gradient-height-m "$GRADIENT_HEIGHT_M")
 fi
 
 
@@ -83,7 +88,7 @@ while IFS= read -r -d '' tracks; do
         --roughness-mapping "$ROUGHNESS_MAPPING" \
         --input-wind-level "$INPUT_WIND_LEVEL" \
         "${SURF_TO_GRAD_ARGS[@]}" \
-        --gradient-height-m "$GRADIENT_HEIGHT_M"
+        "${GRADIENT_HEIGHT_ARGS[@]}"
 done < <(find "$TRACK_ROOT" -type f -path '*/tracks.geoparquet' -print0 | sort -z)
 
 POOLED_RP_MAPS="$OUTPUT_DIR/hazard_maps/$NAME/pooled-contemporary.zarr"

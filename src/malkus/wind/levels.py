@@ -1,4 +1,4 @@
-"""Vertical reference levels and the surface-to-gradient wind multiplier."""
+"""Vertical reference levels and shared wind defaults."""
 
 from enum import StrEnum
 
@@ -13,6 +13,10 @@ class WindLevel(StrEnum):
 
 
 DEFAULT_SURF_TO_GRAD = 1 / 0.85
+
+# Calibrated value for Eastern Caribbean, 2026-12-4
+# Minimised mean error between NOAA ISD obs and modelled winds for storms since 2001
+DEFAULT_GRADIENT_HEIGHT_M = 226.0
 
 
 def validate_surf_to_grad(surf_to_grad: float) -> None:

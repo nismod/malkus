@@ -14,6 +14,7 @@ from malkus import (
     compute_winds,
     initialize_wind_footprints,
 )
+from malkus.wind.levels import DEFAULT_GRADIENT_HEIGHT_M
 
 
 def test_internal_event_footprint_is_grid_shaped_and_nonzero(
@@ -139,4 +140,4 @@ def test_downscale_catalogue_to_separate_store(
         written.data.max_wind_speed_ms, downscaled.data.max_wind_speed_ms
     )
     assert written.data.attrs["surf_to_grad"] == 1 / 0.85
-    assert written.data.attrs["gradient_height_m"] == 18.0
+    assert written.data.attrs["gradient_height_m"] == DEFAULT_GRADIENT_HEIGHT_M
