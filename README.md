@@ -71,6 +71,11 @@ wind_footprints = compute_winds(
 speed at each cell, `max_time(hypot(u_east_ms, v_north_ms))`. Omit
 `timestep_output` to compute only footprints, without saving vectors.
 
+For gradient-level profiles, rotational winds and the converted Lin–Chavas
+background are combined at gradient level. Surface roughness scales the total
+vector. `surf_to_grad` converts both the surface rotational maximum and the
+reference surface background to gradient level.
+
 `WindFieldSet` contains fields evolving through time. `wind_timesteps.data`
 describes its event catalogue; `wind_timesteps.get_event(event_id)` returns an
 xarray Dataset with `u_east_ms` and `v_north_ms` on `(time, lat, lon)`. Each

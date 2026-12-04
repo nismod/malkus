@@ -61,7 +61,7 @@ def test_vmax_conversion_happens_after_surface_advection_subtraction(
 
 
 @pytest.mark.parametrize("hemisphere", [-1, 1])
-def test_roughness_scales_rotation_before_surface_advection(point_kwargs, hemisphere):
+def test_roughness_scales_the_combined_gradient_wind(point_kwargs, hemisphere):
     point_kwargs["eye_lat"] = 10.0 * hemisphere
     lons = np.full(3, 120.0)
     lats = np.full(3, point_kwargs["eye_lat"] + 0.2)
@@ -78,19 +78,23 @@ def test_roughness_scales_rotation_before_surface_advection(point_kwargs, hemisp
     _, radius = bearing_and_great_circle_distance(lons, lats, 120.0, point_kwargs["eye_lat"])
     phi = np.radians(45.0 - hemisphere * 19.2)
     taper = sigmoid_decay(radius / 1_000, 500, 0.004)
-    expected_advection_u = 2.8 * np.sin(phi) * taper
-    expected_advection_v = 2.8 * np.cos(phi) * taper
+    expected_advection_u = 2.8 / 0.85 * np.sin(phi) * taper * factors
+    expected_advection_v = 2.8 / 0.85 * np.cos(phi) * taper * factors
     np.testing.assert_allclose(u, -hemisphere * (50 - 2.8) / 0.85 * factors + expected_advection_u)
     np.testing.assert_allclose(v, expected_advection_v, atol=1e-12)
-    # Even a zero roughness factor leaves the surface background vector intact.
-    assert np.hypot(u[0], v[0]) == pytest.approx(2.8 * taper[0])
+    assert u[0] == v[0] == 0
+    # Height changes rescale the entire vector at a fixed station and time.
+    np.testing.assert_allclose([u[1], v[1]], 0.4 * np.array([u[2], v[2]]))
 
 
 @pytest.mark.parametrize("profile_level", list(WindLevel))
 @pytest.mark.parametrize("input_level", list(WindLevel))
 @pytest.mark.parametrize("ratio", [1 / 0.8, 1 / 0.85, 1.0])
-def test_uniform_surface_fallback_and_surface_native_profile(point_kwargs, profile_level, input_level, ratio):
-    point_kwargs["translation_speed_ms"] = 0
+@pytest.mark.parametrize("translation_speed", [0.0, 5.0])
+def test_uniform_surface_fallback_and_surface_native_profile(
+    point_kwargs, profile_level, input_level, ratio, translation_speed,
+):
+    point_kwargs["translation_speed_ms"] = translation_speed
 
     def constant_profile(radius_m, *, v_max_ms, **_):
         return np.full_like(radius_m, v_max_ms)
@@ -99,8 +103,14 @@ def test_uniform_surface_fallback_and_surface_native_profile(point_kwargs, profi
         np.array([120.0]), np.array([10.2]), **point_kwargs,
         profile=WindProfile(constant_profile, profile_level), wind_level=input_level, surf_to_grad=ratio,
     )
-    expected = 50.0 if input_level == WindLevel.SURFACE else 50.0 / ratio
-    assert speed[0] == pytest.approx(expected)
+    surface_max = 50.0 if input_level == WindLevel.SURFACE else 50.0 / ratio
+    background = 0.56 * translation_speed
+    _, radius = bearing_and_great_circle_distance(np.array([120.0]), np.array([10.2]), 120.0, 10.0)
+    taper = sigmoid_decay(radius / 1_000, 500, 0.004)
+    heading = np.radians(45.0 - 19.2)
+    expected_u = -(surface_max - background) + background * np.sin(heading) * taper
+    expected_v = background * np.cos(heading) * taper
+    assert speed[0] == pytest.approx(np.hypot(expected_u[0], expected_v[0]))
 
 
 @pytest.mark.parametrize("ratio", [0, -0.1, 0.85, 0.99, np.nan, np.inf])
@@ -186,7 +196,8 @@ def test_point_evaluation_uses_input_wind_reference_for_rotational_profile():
     assert rotational_maxima == pytest.approx([47.2 / 0.85, 50.0 / 0.85])
 
 
-def test_point_evaluation_uses_advection_only_for_nonpositive_earth_rotation():
+@pytest.mark.parametrize("surface_factor", [None, 0.0, 0.4])
+def test_point_evaluation_uses_advection_only_for_nonpositive_earth_rotation(surface_factor):
     def profile(*_, **__):
         raise AssertionError("The rotational profile should not be evaluated")
 
@@ -203,5 +214,9 @@ def test_point_evaluation_uses_advection_only_for_nonpositive_earth_rotation():
         translation_speed_ms=20.0,
         wind_speed_reference=WindSpeedReference.EARTH_RELATIVE,
         profile=WindProfile(profile, WindLevel.GRADIENT),
+        surface_scale_factors=surface_factor,
     )
-    assert speed[0] > 0
+    _, radius = bearing_and_great_circle_distance(np.array([120.2]), np.array([10.0]), 120.0, 10.0)
+    scale = 1.0 if surface_factor is None else surface_factor / 0.85
+    expected = 0.56 * 20 * sigmoid_decay(radius / 1_000, 500, 0.004) * scale
+    assert speed[0] == pytest.approx(expected[0])

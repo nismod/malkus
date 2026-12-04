@@ -35,7 +35,7 @@ flowchart LR
 | `TrackSet` | GeoDataFrame of track observations | Normalize, validate, select and iterate tracks; carry catalogue conventions |
 | `RegularGrid` | One-dimensional latitude and longitude arrays | Define cell centres, array order and evaluation points |
 | `WindProfile` | Callable evaluator and native wind level | Describe how to evaluate a radial vortex profile |
-| `SurfaceRoughness` | Land-cover and mapping paths, reference heights | Produce a static grid of rotational-wind scale factors |
+| `SurfaceRoughness` | Land-cover and mapping paths, reference heights | Produce a static grid of total-wind scale factors |
 | `WindFieldSet` | Per-event `(time, lat, lon)` vector datasets | Store final surface winds at each timestep on disk |
 | `WindFootprintSet` | `(event, lat, lon)` scalar dataset | Store each event's maximum instantaneous wind speed |
 | `ReturnPeriodMapSet` | `(return_period, lat, lon)` scalar DataArray | Hold empirical hazard maps and export GeoTIFFs |
@@ -171,9 +171,11 @@ longitude and latitude arrays. It:
 2. Expresses input vmax at the surface and removes the background magnitude
    for earth-relative input winds.
 3. Converts rotational vmax to the profile's native level and evaluates it.
-4. Applies gradient-to-surface factors when required.
-5. Resolves tangential rotation into eastward and northward components.
-6. Adds the tapered surface background vector.
+4. Converts the reference surface background to the profile's native level
+   using `surf_to_grad` for a gradient profile, and tapers it with radius.
+5. Resolves tangential rotation into eastward and northward components and
+   adds the background vector at the same level.
+6. Applies the common surface factor to both components of the total vector.
 
 The default return value is speed magnitude; `return_components=True` returns
 `(u_east_ms, v_north_ms)`. Both are final earth-relative surface quantities.
@@ -209,6 +211,9 @@ non-negative factors with `grid.shape`. It computes them once before event
 processing. For a gradient-native profile, explicit factors replace the uniform
 `1 / surf_to_grad` fallback. A surface-native profile already returns surface speeds
 and rejects an explicit gradient-to-surface downscaler.
+For gradient profiles, the reference surface background is multiplied by
+`surf_to_grad` before vector addition. The common surface factor then scales
+both rotation and background; its value is also applied when rotation is zero.
 
 The default gradient-reference height is 18 m and remains uncalibrated.
 `wind/downscale/pbl.py` is currently empty; active downscaling is implemented
@@ -339,10 +344,12 @@ storage, including any zero-filled evaluation failures; resume does not retry
 those failures inside a completed event.
 
 Provenance includes the input wind level and reference frame, source family,
-profile name and level, conversion factor, interpolation settings, evaluation
-radius and downscaling settings. A SHA-256 digest of the actual scale-factor
+profile name and level, vector assembly method (`wind_vector_assembly`),
+conversion factor, interpolation settings, evaluation radius and downscaling
+settings. A SHA-256 digest of the actual scale-factor
 array detects changed factors even when the callable type is unchanged.
-Conflicting settings are rejected before new event writes.
+Completed outputs require complete, matching calculation metadata. Conflicting
+settings or missing metadata are rejected before new event writes.
 
 ## 5. Event footprints and return-period maps
 

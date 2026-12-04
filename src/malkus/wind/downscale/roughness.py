@@ -117,10 +117,10 @@ def surface_roughness_factors(
 
 
 class SurfaceRoughness:
-    """Map land cover to gradient-to-surface factors for rotational winds.
+    """Map land cover to gradient-to-surface factors for the total wind.
 
-    The default 18 m gradient height is uncalibrated. Lin--Chavas background
-    winds are added at the surface after these factors have been applied.
+    The default 18 m gradient height is uncalibrated. Rotation and the
+    gradient-equivalent Lin--Chavas background share the same surface factor.
     """
 
     def __init__(

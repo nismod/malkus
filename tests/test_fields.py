@@ -31,6 +31,7 @@ def test_timestep_roundtrip_has_independent_time_axes(tmp_path, multi_trackset, 
     assert reopened.data.year.values.tolist() == [2000, 2001]
     assert reopened.data.attrs["input_wind_level"] == "surface"
     assert reopened.data.attrs["profile_wind_level"] == "gradient"
+    assert reopened.data.attrs["wind_vector_assembly"] == "total_wind_downscaling"
     assert reopened.data.attrs["surf_to_grad"] == 1 / 0.85
     sizes = []
     for event_id in reopened.event_ids:
@@ -263,6 +264,13 @@ def test_resume_reuses_completed_events_and_validates_settings(tmp_path, multi_t
     xr.testing.assert_allclose(footprints.data, compute_footprints(extra).data)
     with pytest.raises(ValueError, match="surf_to_grad"):
         compute_winds(tracks, grid, timestep_output=store, resume=True, surf_to_grad=1 / 0.8)
+    root = zarr.open_group(store.path, mode="r+")
+    root.attrs["wind_vector_assembly"] = "other_method"
+    with pytest.raises(ValueError, match="wind_vector_assembly"):
+        compute_winds(tracks, grid, timestep_output=store, resume=True)
+    del root.attrs["wind_vector_assembly"]
+    with pytest.raises(ValueError, match="missing calculation metadata.*wind_vector_assembly"):
+        compute_winds(tracks, grid, timestep_output=store, resume=True)
 
 
 def test_same_downscaler_type_with_changed_factors_is_rejected(tmp_path, multi_trackset, grid):

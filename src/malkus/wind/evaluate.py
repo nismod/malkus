@@ -11,6 +11,9 @@ from .levels import DEFAULT_SURF_TO_GRAD, WindLevel, validate_surf_to_grad
 from .profiles import WindProfile, holland_1980
 
 
+WIND_VECTOR_ASSEMBLY = "total_wind_downscaling"
+
+
 def evaluate_at_points(
     lons: np.ndarray,
     lats: np.ndarray,
@@ -32,10 +35,11 @@ def evaluate_at_points(
 ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Evaluate final earth-relative surface winds at point coordinates.
 
-    Convert input vmax to the profile's native level, evaluate and downscale
-    rotation, then add surface Lin--Chavas advection. ``surf_to_grad`` is the
-    multiplier Vgradient / Vsurface. Explicit surface factors replace the
-    uniform ``1 / surf_to_grad`` fallback for gradient profiles.
+    Convert rotational vmax and reference surface Lin--Chavas advection to
+    the profile's native level. Combine their vectors, then scale the total
+    wind to the surface. ``surf_to_grad`` is Vgradient / Vsurface. Explicit
+    surface factors replace the uniform ``1 / surf_to_grad`` fallback for
+    gradient profiles. Surface-native profiles use a unit surface factor.
     Components are ``(u_east_ms, v_north_ms)``. Only advection is tapered.
     """
 
@@ -74,9 +78,10 @@ def evaluate_at_points(
         rotational_max = surface_max - abs(advective)
     else:
         rotational_max = surface_max
+    advective_field = advective * sigmoid_decay(radius_m / 1_000, 500, 0.004)
     if profile.wind_level == WindLevel.GRADIENT:
         rotational_max *= surf_to_grad
-    advective_field = advective * sigmoid_decay(radius_m / 1_000, 500, 0.004)
+        advective_field *= surf_to_grad
     rotational_speed = np.zeros_like(radius_m)
     away_from_eye = radius_m > 0
     if rotational_max > 0 and away_from_eye.any():
@@ -88,12 +93,11 @@ def evaluate_at_points(
             env_pressure_pa=env_pressure_pa,
             lat_deg=eye_lat,
         )
-    rotational_speed *= factors
     if not np.isfinite(rotational_speed).all():
         raise ValueError("Wind profile returned non-finite speeds")
     angle = np.radians(azimuth_deg + hemisphere * 90)
-    u_east = advective_field.real + rotational_speed * np.sin(angle)
-    v_north = advective_field.imag + rotational_speed * np.cos(angle)
+    u_east = (advective_field.real + rotational_speed * np.sin(angle)) * factors
+    v_north = (advective_field.imag + rotational_speed * np.cos(angle)) * factors
     if not np.isfinite(u_east).all() or not np.isfinite(v_north).all():
         raise ValueError("Wind evaluation returned non-finite surface vectors")
     if return_components:

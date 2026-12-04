@@ -15,7 +15,7 @@ V_{\max,\mathrm{input}}
 \longrightarrow V_{\mathrm{rot},s}
 \longrightarrow V_m
 \longrightarrow G(r)
-\longrightarrow D(\mathbf{x})G(r)
+\longrightarrow D(\mathbf{x})\left[G(r)\widehat{\mathbf{t}}+d(r)\mathbf{a}_p\right]
 \longrightarrow (u_s,v_s)
 \longrightarrow F_e(\mathbf{x})
 \longrightarrow W_T(\mathbf{x}).
@@ -26,6 +26,8 @@ event, and $T$ is a return period. Surface winds are nominally at 10 m above
 ground. Gradient winds represent the vortex above the surface-friction layer.
 Their relationship to an actual height is parameterized, rather than obtained
 from a resolved atmospheric boundary layer.
+The rotational and background vectors are combined at the profile's native
+level, then multiplied by a common surface factor $D(\mathbf{x})$.
 
 ## 1. Inputs, units and wind conventions
 
@@ -111,7 +113,7 @@ single-observation event is treated as stationary, with zero heading and speed.
 
 ### 3.1 Lin–Chavas background vector
 
-The surface background-flow parameterization follows the empirical
+The reference surface background-flow parameterization follows the empirical
 storm-motion relationship discussed by
 [Lin and Chavas (2012)](https://agupubs.onlinelibrary.wiley.com/doi/full/10.1029/2011JD017126).
 The code uses a fixed speed fraction and rotation angle:
@@ -171,6 +173,15 @@ s_{\mathrm{sg}}\geq1,
 s_{\mathrm{sg,default}}=\frac{1}{0.85}\simeq1.17647.
 $$
 
+The effective gradient-level background is
+
+$$
+\mathbf{a}_g=s_{\mathrm{sg}}\mathbf{a}_s.
+$$
+
+This speed conversion retains the Lin–Chavas direction. It is a reference-level
+approximation, rather than a resolved calculation of vertical wind turning.
+
 Input maximum speeds are first expressed at the surface:
 
 $$
@@ -216,7 +227,8 @@ V_m=\frac{1}{0.85}(50-2.8)
 $$
 
 for Holland (1980). When $V_{\mathrm{rot},s}\leq0$, profile evaluation is skipped
-and rotational winds are set to zero; the surface background is still added.
+and rotational winds are set to zero. The background follows the same native-level
+conversion and surface scaling used when rotation is present.
 
 ## 4. Holland (1980) radial profile
 
@@ -428,13 +440,8 @@ of these physical ordering conditions.
 
 ### 5.3 Which scale factor is applied
 
-The final rotational surface speed is
-
-$$
-G_s(\mathbf{x},t)=D(\mathbf{x})G(\mathbf{x},t),
-$$
-
-with
+The surface factor multiplies the total vector after rotational and background
+winds have been expressed at the profile's native level:
 
 $$
 D(\mathbf{x})=
@@ -531,6 +538,15 @@ this grid-generator cutoff.
 
 ### 6.3 Final wind equation
 
+The background vector at the profile's native level is
+
+$$
+\mathbf{a}_p(t)=\begin{cases}
+s_{\mathrm{sg}}\mathbf{a}_s(t),&\text{gradient-native profile},\\
+\mathbf{a}_s(t),&\text{surface-native profile}.
+\end{cases}
+$$
+
 The final saved surface vector at each timestep is
 
 $$
@@ -538,10 +554,11 @@ $$
 \mathbf{U}_s(\mathbf{x},t)
 =
 \mathbf{1}_{\{r\leq R_{\mathrm{eval}}\}}
+D(\mathbf{x})
 \left[
-D(\mathbf{x})G(r,t)\widehat{\mathbf{t}}(\mathbf{x},t)
+G(r,t)\widehat{\mathbf{t}}(\mathbf{x},t)
 +
-d(r)\mathbf{a}_s(t)
+d(r)\mathbf{a}_p(t)
 \right].
 }
 $$
@@ -549,9 +566,9 @@ $$
 Equivalently,
 
 $$
-u_s=D G\sin\theta+d(r)A\sin\psi_a,
+u_s=D\left[G\sin\theta+d(r)a_{p,u}\right],
 \qquad
-v_s=D G\cos\theta+d(r)A\cos\psi_a
+v_s=D\left[G\cos\theta+d(r)a_{p,v}\right]
 $$
 
 within the evaluation radius, with zero components outside it. The surface
@@ -561,9 +578,21 @@ $$
 W_s(\mathbf{x},t)=\sqrt{u_s^2+v_s^2}.
 $$
 
-Roughness acts on the rotational contribution before surface background
-advection is added. Applying roughness to the total vector would also scale
-the background and would implement a different model.
+For Holland (1980), this gives
+
+$$
+\mathbf{U}_s
+=\mathbf{1}_{\{r\leq R_{\mathrm{eval}}\}}D
+\left[G_g\widehat{\mathbf{t}}+s_{\mathrm{sg}}d\mathbf{a}_s\right].
+$$
+
+Thus the local roughness factor acts on both the vortex and background flow.
+With the uniform factor $D=1/s_{\mathrm{sg}}$, the background contribution is
+$d\mathbf{a}_s$ and the rotational contribution is
+$(G_g/s_{\mathrm{sg}})\widehat{\mathbf{t}}$.
+For a fixed station and track, changing the gradient-reference height changes
+the common factor $D$; the resulting vector time series are scalar multiples
+of one another.
 See [evaluate.py](../src/malkus/wind/evaluate.py).
 
 ## 7. Timesteps and footprints
