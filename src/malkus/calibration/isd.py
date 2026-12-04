@@ -50,7 +50,7 @@ def download(url: str, path: Path) -> Path | None:
     except HTTPError as error:
         if error.code != 404:
             raise
-        logger.info("No observations: %s", url)
+        logger.debug("No observations: %s", url)
         return None
     finally:
         temporary.unlink(missing_ok=True)
@@ -126,7 +126,7 @@ def load_observations(windows: pd.DataFrame, cache: Path) -> pd.DataFrame:
     for window in windows.itertuples(index=False):
         for year in range(window.start.year, window.end.year + 1):
             requested.setdefault((window.station_id, year), []).append((window.start, window.end))
-    logger.info("Fetching %d station-years (four download threads)", len(requested))
+    logger.info("Fetching %d station-years", len(requested))
 
     def load(item):
         (station_id, year), intervals = item
