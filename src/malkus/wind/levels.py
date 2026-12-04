@@ -1,4 +1,4 @@
-"""Vertical reference levels and the surface-to-gradient wind-speed ratio."""
+"""Vertical reference levels and the surface-to-gradient wind multiplier."""
 
 from enum import StrEnum
 
@@ -12,11 +12,11 @@ class WindLevel(StrEnum):
     GRADIENT = "gradient"
 
 
-DEFAULT_SURF_TO_GRAD = 0.9
+DEFAULT_SURF_TO_GRAD = 1 / 0.85
 
 
 def validate_surf_to_grad(surf_to_grad: float) -> None:
-    """Validate the ratio ``Vsurface / Vgradient``."""
+    """Validate the surface-to-gradient multiplier ``Vgradient / Vsurface``."""
 
-    if not np.isfinite(surf_to_grad) or not 0 < surf_to_grad <= 1:
-        raise ValueError("surf_to_grad must be finite and in (0, 1]")
+    if not np.isfinite(surf_to_grad) or surf_to_grad < 1:
+        raise ValueError("surf_to_grad must be finite and at least 1 (Vgradient / Vsurface)")

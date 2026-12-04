@@ -22,7 +22,7 @@ Options:
   --land-cover PATH          Land-cover raster (default: GlobCover 2009)
   --roughness-mapping PATH   Roughness CSV (default: land_cover_to_surface_roughness.csv)
   --input-wind-level LEVEL   surface or gradient (default: surface)
-  --surf-to-grad FACTOR      Vsurface / Vgradient (default: 0.9)
+  --surf-to-grad FACTOR      Vgradient / Vsurface (default: 1/0.85, approximately 1.17647)
   --gradient-height-m HEIGHT Uncalibrated gradient-reference height (default: 18)
   -h, --help                 Show this help
 
@@ -41,7 +41,7 @@ OUTPUT_DIR="data/out/historic"
 LAND_COVER="data/in/land_cover/glob_cover_2009/GLOBCOVER_L4_200901_200912_V2.3.tif"
 ROUGHNESS_MAPPING="data/in/land_cover/land_cover_to_surface_roughness.csv"
 INPUT_WIND_LEVEL="surface"
-SURF_TO_GRAD="0.9"
+SURF_TO_GRAD=""  # Omit the option to inherit Python's DEFAULT_SURF_TO_GRAD = 1 / 0.85.
 GRADIENT_HEIGHT_M="18"
 
 while (($#)); do
@@ -63,6 +63,11 @@ while (($#)); do
         *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
+
+SURF_TO_GRAD_ARGS=()
+if [[ -n "$SURF_TO_GRAD" ]]; then
+    SURF_TO_GRAD_ARGS=(--surf-to-grad "$SURF_TO_GRAD")
+fi
 
 if [[ -z "$NAME" || ${#BBOX[@]} -ne 4 ]]; then
     echo "--name and --bbox WEST SOUTH EAST NORTH are required" >&2
@@ -108,7 +113,7 @@ pixi run python scripts/trackset_to_rp_maps.py \
     --wind-fields "$WIND_FIELDS" \
     --wind-timesteps "$WIND_TIMESTEPS" \
     --input-wind-level "$INPUT_WIND_LEVEL" \
-    --surf-to-grad "$SURF_TO_GRAD" \
+    "${SURF_TO_GRAD_ARGS[@]}" \
     --gradient-height-m "$GRADIENT_HEIGHT_M" \
     --rp-maps "$RP_STORE" \
     --rp-geotiffs "$RP_GEOTIFFS" \

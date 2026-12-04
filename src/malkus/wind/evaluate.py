@@ -33,8 +33,9 @@ def evaluate_at_points(
     """Evaluate final earth-relative surface winds at point coordinates.
 
     Convert input vmax to the profile's native level, evaluate and downscale
-    rotation, then add surface Lin--Chavas advection. Explicit surface factors
-    replace the uniform ``surf_to_grad`` fallback for gradient profiles.
+    rotation, then add surface Lin--Chavas advection. ``surf_to_grad`` is the
+    multiplier Vgradient / Vsurface. Explicit surface factors replace the
+    uniform ``1 / surf_to_grad`` fallback for gradient profiles.
     Components are ``(u_east_ms, v_north_ms)``. Only advection is tapered.
     """
 
@@ -49,7 +50,7 @@ def evaluate_at_points(
         raise TypeError("profile must be a WindProfile declaring its wind_level")
     if surface_scale_factors is not None and profile.wind_level == WindLevel.SURFACE:
         raise ValueError("Surface-native profiles cannot use gradient-to-surface downscaling")
-    factors = surf_to_grad if profile.wind_level == WindLevel.GRADIENT else 1.0
+    factors = 1 / surf_to_grad if profile.wind_level == WindLevel.GRADIENT else 1.0
     if surface_scale_factors is not None:
         factors = np.broadcast_to(np.asarray(surface_scale_factors, dtype=float), lons.shape)
         if not np.isfinite(factors).all() or (factors < 0).any():
@@ -68,13 +69,13 @@ def evaluate_at_points(
     azimuth_deg, radius_m = bearing_and_great_circle_distance(lons, lats, eye_lon, eye_lat)
     hemisphere = 1 if eye_lat >= 0 else -1
     advective = lin_chavas_2012(track_heading_deg, translation_speed_ms, hemisphere)
-    surface_max = max_wind_speed_ms * (surf_to_grad if wind_level == WindLevel.GRADIENT else 1.0)
+    surface_max = max_wind_speed_ms / (surf_to_grad if wind_level == WindLevel.GRADIENT else 1.0)
     if wind_speed_reference == WindSpeedReference.EARTH_RELATIVE:
         rotational_max = surface_max - abs(advective)
     else:
         rotational_max = surface_max
     if profile.wind_level == WindLevel.GRADIENT:
-        rotational_max /= surf_to_grad
+        rotational_max *= surf_to_grad
     advective_field = advective * sigmoid_decay(radius_m / 1_000, 500, 0.004)
     rotational_speed = np.zeros_like(radius_m)
     away_from_eye = radius_m > 0

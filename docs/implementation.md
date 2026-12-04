@@ -185,7 +185,7 @@ Supporting functions and data are:
 | [advection.py](../src/malkus/wind/advection.py) | `lin_chavas_2012` | Return the slowed and rotated surface background as a complex east/north vector |
 | [decay.py](../src/malkus/wind/decay.py) | `sigmoid_decay` | Taper background advection with radius |
 | [env_pressure.py](../src/malkus/wind/env_pressure.py) | `ENV_PRESSURE` | Supply basin-specific environmental-pressure defaults |
-| [levels.py](../src/malkus/wind/levels.py) | `validate_surf_to_grad` | Validate the ratio `Vsurface / Vgradient`, defaulting to 0.9 |
+| [levels.py](../src/malkus/wind/levels.py) | `DEFAULT_SURF_TO_GRAD`, `validate_surf_to_grad` | Define the multiplier `Vgradient / Vsurface` as `1 / 0.85` and require a finite value at least one |
 
 The point evaluator raises on invalid inputs or non-finite results. The fields
 module implements the policy of replacing a failed timestep with zeros.
@@ -207,7 +207,7 @@ of a spatial factor field from evaluation of winds:
 `compute_winds` accepts any downscaling callable that returns finite,
 non-negative factors with `grid.shape`. It computes them once before event
 processing. For a gradient-native profile, explicit factors replace the uniform
-`surf_to_grad` fallback. A surface-native profile already returns surface speeds
+`1 / surf_to_grad` fallback. A surface-native profile already returns surface speeds
 and rejects an explicit gradient-to-surface downscaler.
 
 The default gradient-reference height is 18 m and remains uncalibrated.
@@ -515,7 +515,7 @@ procedure as `calibrate`.
 `calibration/plots.py` renders eight diagnostic figures, individual station-event figures and an
 HTML gallery. `random_effects` computes crossed-model BLUPs and their prediction
 errors using the fitted covariance components. The observation-speed floor,
-distance, time window, minimum paired count and surface/gradient ratio have
+distance, time window, minimum paired count and surface-to-gradient multiplier have
 command-line overrides backed by the shared defaults in `settings.py`.
 
 ## 8. Extending and navigating the implementation

@@ -21,6 +21,7 @@ from malkus import (
     initialize_wind_footprints,
     return_period_maps,
 )
+from malkus.wind.levels import DEFAULT_SURF_TO_GRAD, validate_surf_to_grad
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -37,7 +38,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--wind-fields", type=Path, required=True, help="Output wind-footprint Zarr store")
     parser.add_argument("--wind-timesteps", type=Path, help="Optional output surface-vector timestep Zarr store")
     parser.add_argument("--input-wind-level", choices=[level.value for level in WindLevel], default="surface")
-    parser.add_argument("--surf-to-grad", type=float, default=0.9, help="Vsurface / Vgradient (default: 0.9)")
+    parser.add_argument("--surf-to-grad", type=float, default=DEFAULT_SURF_TO_GRAD,
+                        help=f"Surface-to-gradient multiplier Vgradient / Vsurface (default: 1/0.85 = {DEFAULT_SURF_TO_GRAD:g})")
     parser.add_argument("--gradient-height-m", type=float, default=18.0, help="Uncalibrated gradient height (default: 18 m)")
     parser.add_argument("--rp-maps", type=Path, required=True, help="Output return-period-map Zarr store")
     parser.add_argument("--rp-geotiffs", type=Path, required=True, help="Output GeoTIFF directory")
@@ -53,8 +55,10 @@ def _build_parser() -> argparse.ArgumentParser:
 def _parse_args() -> argparse.Namespace:
     parser = _build_parser()
     args = parser.parse_args()
-    if not math.isfinite(args.surf_to_grad) or not 0 < args.surf_to_grad <= 1:
-        parser.error("surf-to-grad must be finite and in (0, 1]")
+    try:
+        validate_surf_to_grad(args.surf_to_grad)
+    except ValueError as error:
+        parser.error(str(error))
     if not math.isfinite(args.gradient_height_m) or args.gradient_height_m <= 0:
         parser.error("gradient-height-m must be finite and positive")
     output_paths = [path for path in (args.wind_timesteps, args.wind_fields, args.rp_maps) if path is not None]

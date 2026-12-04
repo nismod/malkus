@@ -16,6 +16,7 @@ from malkus.calibration.height import (
 )
 from malkus.calibration.settings import CalibrationSettings
 from malkus.wind.downscale.roughness import power_law_scale_factors
+from malkus.wind.levels import DEFAULT_SURF_TO_GRAD
 
 
 @pytest.fixture
@@ -34,14 +35,15 @@ def calibration_cli(monkeypatch):
 
 def test_cli_uses_shared_calibration_defaults(calibration_cli):
     assert calibration_cli().settings == CalibrationSettings()
+    assert CalibrationSettings().surf_to_grad == DEFAULT_SURF_TO_GRAD == 1 / 0.85
 
 
 def test_cli_observation_floor_changes_the_paired_sample(calibration_cli):
     settings = calibration_cli(
         "--observation-floor-ms", "5", "--max-distance-km", "250",
-        "--window-hours", "24", "--minimum-observations", "2", "--surf-to-grad", "0.9",
+        "--window-hours", "24", "--minimum-observations", "2", "--surf-to-grad", "1.25",
     ).settings
-    assert (settings.max_distance_km, settings.window_hours, settings.surf_to_grad) == (250, 24, 0.9)
+    assert (settings.max_distance_km, settings.window_hours, settings.surf_to_grad) == (250, 24, 1.25)
     samples = pd.DataFrame({
         "event_id": ["e"] * 4, "station_id": ["s"] * 4,
         "time_utc": pd.date_range("2000-01-01", periods=4, freq="h", tz="UTC"),
@@ -55,6 +57,14 @@ def test_cli_observation_floor_changes_the_paired_sample(calibration_cli):
 def test_cli_rejects_observation_floors_that_cannot_support_log_ratios(calibration_cli, floor):
     with pytest.raises(SystemExit):
         calibration_cli("--observation-floor-ms", floor)
+
+
+@pytest.mark.parametrize("factor", [0.0, 0.85, np.nan, np.inf])
+def test_invalid_multipliers_are_rejected_by_calibration_settings_and_cli(calibration_cli, factor):
+    with pytest.raises(ValueError, match="surf_to_grad"):
+        CalibrationSettings(surf_to_grad=factor)
+    with pytest.raises(SystemExit):
+        calibration_cli("--surf-to-grad", str(factor))
 
 
 def test_download_reuses_complete_files_and_does_not_cache_missing_responses(tmp_path, monkeypatch):
@@ -129,7 +139,7 @@ def test_point_winds_match_saved_grid_vectors_and_do_not_interpolate_failures(tr
     stations = station_roughness(stations, grid, z0)
     assert stations.roughness_length_m.tolist() == [0.03, 0.5]
     tracks = TrackSet(track_frame(), source="iris")
-    model = StationWindModel.from_trackset(tracks, stations, CalibrationSettings(surf_to_grad=0.9))
+    model = StationWindModel.from_trackset(tracks, stations)
     vectors = model.vectors(18)
     fields = initialize_wind_fields(tmp_path / "vectors.zarr", tracks, grid)
     compute_winds(tracks, grid, timestep_output=fields, downscaling=lambda grid: power_law_scale_factors(z0))

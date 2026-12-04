@@ -16,6 +16,7 @@ from malkus.calibration.height import (
 from malkus.calibration.isd import airport_stations, load_observations
 from malkus.calibration.settings import CalibrationSettings
 from malkus.wind.downscale.roughness import roughness_from_land_cover
+from malkus.wind.levels import validate_surf_to_grad
 
 
 def parse_args():
@@ -42,7 +43,7 @@ def parse_args():
     parser.add_argument("--observation-floor-ms", type=float, default=defaults.observation_floor_ms,
                         help=f"Minimum observed wind speed in m/s; must be positive (default: {defaults.observation_floor_ms:g})")
     parser.add_argument("--surf-to-grad", type=float, default=defaults.surf_to_grad,
-                        help=f"Surface/gradient wind ratio (default: {defaults.surf_to_grad:g})")
+                        help=f"Surface-to-gradient multiplier Vgradient / Vsurface (default: 1/0.85 = {defaults.surf_to_grad:g})")
     parser.add_argument("--response", choices=["mean", "peak"], default="mean",
                         help="Primary calibration response (both are fitted; default: mean)")
     parser.add_argument("--cache-dir", type=Path, default=Path("data/in/observations/noaa-isd"))
@@ -52,8 +53,10 @@ def parse_args():
     heights = np.unique(heights)
     if len(heights) < 2 or not np.isfinite(heights).all() or (heights < 10).any():
         parser.error("Provide at least two finite candidate heights, all at least 10 m")
-    if not 0 < args.surf_to_grad <= 1:
-        parser.error("surf-to-grad must lie in (0, 1]")
+    try:
+        validate_surf_to_grad(args.surf_to_grad)
+    except ValueError as error:
+        parser.error(str(error))
     for name in ("max_distance_km", "window_hours", "observation_floor_ms"):
         value = getattr(args, name)
         if not np.isfinite(value) or value <= 0:

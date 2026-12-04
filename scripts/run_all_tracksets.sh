@@ -13,8 +13,9 @@
 # Set BBOX to four whitespace-separated coordinates: west south east north.
 # NAME, LAND_COVER, ROUGHNESS_MAPPING, MAX_CPUS, and INTERP_DIST_FACTOR can also
 # be overridden through environment variables.
-# INPUT_WIND_LEVEL, SURF_TO_GRAD, and GRADIENT_HEIGHT_M default to surface, 0.9,
-# and 18 m respectively. The gradient height has not yet been calibrated.
+# INPUT_WIND_LEVEL and GRADIENT_HEIGHT_M default to surface and 18 m.
+# SURF_TO_GRAD inherits Python's Vgradient / Vsurface default, 1 / 0.85.
+# The gradient height has not yet been calibrated.
 
 # Example usage:
 # $ NAME="mur" TRACK_ROOT="data/in/tracks/mur" BBOX="56.79 -20.84 58.37 -19.59" ./scripts/run_all_tracksets.sh
@@ -38,8 +39,13 @@ LAND_COVER="${LAND_COVER:-data/in/land_cover/glob_cover_2009/GLOBCOVER_L4_200901
 ROUGHNESS_MAPPING="${ROUGHNESS_MAPPING:-data/in/land_cover/land_cover_to_surface_roughness.csv}"
 OUTPUT_DIR="${OUTPUT_DIR:-data/out}"
 INPUT_WIND_LEVEL="${INPUT_WIND_LEVEL:-surface}"
-SURF_TO_GRAD="${SURF_TO_GRAD:-0.9}"
+SURF_TO_GRAD="${SURF_TO_GRAD:-}"
 GRADIENT_HEIGHT_M="${GRADIENT_HEIGHT_M:-18}"
+
+SURF_TO_GRAD_ARGS=()
+if [[ -n "$SURF_TO_GRAD" ]]; then
+    SURF_TO_GRAD_ARGS=(--surf-to-grad "$SURF_TO_GRAD")
+fi
 
 
 while IFS= read -r -d '' tracks; do
@@ -76,7 +82,7 @@ while IFS= read -r -d '' tracks; do
         --land-cover "$LAND_COVER" \
         --roughness-mapping "$ROUGHNESS_MAPPING" \
         --input-wind-level "$INPUT_WIND_LEVEL" \
-        --surf-to-grad "$SURF_TO_GRAD" \
+        "${SURF_TO_GRAD_ARGS[@]}" \
         --gradient-height-m "$GRADIENT_HEIGHT_M"
 done < <(find "$TRACK_ROOT" -type f -path '*/tracks.geoparquet' -print0 | sort -z)
 

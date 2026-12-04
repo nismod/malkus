@@ -52,11 +52,11 @@ def test_vmax_conversion_happens_after_surface_advection_subtraction(
         wind_level=input_level, wind_speed_reference=reference,
         profile=WindProfile(radial_profile, profile_level),
     )
-    expected = 50.0 if input_level == WindLevel.SURFACE else 45.0
+    expected = 50.0 if input_level == WindLevel.SURFACE else 42.5
     if reference == WindSpeedReference.EARTH_RELATIVE:
         expected -= 2.8
     if profile_level == WindLevel.GRADIENT:
-        expected /= 0.9
+        expected /= 0.85
     assert maxima == pytest.approx([expected])
 
 
@@ -80,15 +80,16 @@ def test_roughness_scales_rotation_before_surface_advection(point_kwargs, hemisp
     taper = sigmoid_decay(radius / 1_000, 500, 0.004)
     expected_advection_u = 2.8 * np.sin(phi) * taper
     expected_advection_v = 2.8 * np.cos(phi) * taper
-    np.testing.assert_allclose(u, -hemisphere * (50 - 2.8) / 0.9 * factors + expected_advection_u)
+    np.testing.assert_allclose(u, -hemisphere * (50 - 2.8) / 0.85 * factors + expected_advection_u)
     np.testing.assert_allclose(v, expected_advection_v, atol=1e-12)
     # Even a zero roughness factor leaves the surface background vector intact.
     assert np.hypot(u[0], v[0]) == pytest.approx(2.8 * taper[0])
 
 
 @pytest.mark.parametrize("profile_level", list(WindLevel))
-@pytest.mark.parametrize("ratio", [0.8, 0.9, 1.0])
-def test_uniform_surface_fallback_and_surface_native_profile(point_kwargs, profile_level, ratio):
+@pytest.mark.parametrize("input_level", list(WindLevel))
+@pytest.mark.parametrize("ratio", [1 / 0.8, 1 / 0.85, 1.0])
+def test_uniform_surface_fallback_and_surface_native_profile(point_kwargs, profile_level, input_level, ratio):
     point_kwargs["translation_speed_ms"] = 0
 
     def constant_profile(radius_m, *, v_max_ms, **_):
@@ -96,15 +97,27 @@ def test_uniform_surface_fallback_and_surface_native_profile(point_kwargs, profi
 
     speed = evaluate_at_points(
         np.array([120.0]), np.array([10.2]), **point_kwargs,
-        profile=WindProfile(constant_profile, profile_level), surf_to_grad=ratio,
+        profile=WindProfile(constant_profile, profile_level), wind_level=input_level, surf_to_grad=ratio,
     )
-    assert speed[0] == pytest.approx(50.0)
+    expected = 50.0 if input_level == WindLevel.SURFACE else 50.0 / ratio
+    assert speed[0] == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("ratio", [0, -0.1, 1.01, np.nan, np.inf])
+@pytest.mark.parametrize("ratio", [0, -0.1, 0.85, 0.99, np.nan, np.inf])
 def test_invalid_conversion_ratios_are_rejected(point_kwargs, ratio):
     with pytest.raises(ValueError, match="surf_to_grad"):
         evaluate_at_points(np.array([120.0]), np.array([10.2]), **point_kwargs, surf_to_grad=ratio)
+
+
+@pytest.mark.parametrize("factor", [1.0, 1 / 0.85, 1 / 0.9])
+@pytest.mark.parametrize("roughness", [None, 0.65])
+def test_equivalent_surface_and_gradient_inputs_give_the_same_holland_winds(point_kwargs, factor, roughness):
+    points = (np.array([120.0, 120.2, 120.5]), np.array([10.0, 10.2, 10.5]))
+    options = dict(surf_to_grad=factor, surface_scale_factors=roughness, return_components=True)
+    surface = evaluate_at_points(*points, **point_kwargs, **options)
+    gradient_kwargs = point_kwargs | {"max_wind_speed_ms": point_kwargs["max_wind_speed_ms"] * factor}
+    gradient = evaluate_at_points(*points, **gradient_kwargs, **options, wind_level=WindLevel.GRADIENT)
+    np.testing.assert_allclose(gradient, surface, rtol=1e-12, atol=1e-12)
 
 
 def test_surface_native_profile_rejects_gradient_downscaling(point_kwargs):
@@ -170,7 +183,7 @@ def test_point_evaluation_uses_input_wind_reference_for_rotational_profile():
         wind_speed_reference=WindSpeedReference.EYE_RELATIVE,
         **kwargs,
     )
-    assert rotational_maxima == pytest.approx([47.2 / 0.9, 50.0 / 0.9])
+    assert rotational_maxima == pytest.approx([47.2 / 0.85, 50.0 / 0.85])
 
 
 def test_point_evaluation_uses_advection_only_for_nonpositive_earth_rotation():

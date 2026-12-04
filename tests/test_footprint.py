@@ -138,5 +138,5 @@ def test_downscale_catalogue_to_separate_store(
     np.testing.assert_allclose(
         written.data.max_wind_speed_ms, downscaled.data.max_wind_speed_ms
     )
-    assert written.data.attrs["surf_to_grad"] == 0.9
+    assert written.data.attrs["surf_to_grad"] == 1 / 0.85
     assert written.data.attrs["gradient_height_m"] == 18.0

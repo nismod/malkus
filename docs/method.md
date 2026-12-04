@@ -158,17 +158,17 @@ See [advection.py](../src/malkus/wind/advection.py).
 
 ### 3.2 Level conversion and removal of background magnitude
 
-Define the configurable conversion ratio
+Define the configurable surface-to-gradient multiplier
 
 $$
 s_{\mathrm{sg}}
 \equiv
-\frac{V_s}{V_g}
+\frac{V_g}{V_s}
 =\texttt{surf\_to\_grad},
 \qquad
-0<s_{\mathrm{sg}}\leq1,
+s_{\mathrm{sg}}\geq1,
 \qquad
-s_{\mathrm{sg,default}}=0.9.
+s_{\mathrm{sg,default}}=\frac{1}{0.85}\simeq1.17647.
 $$
 
 Input maximum speeds are first expressed at the surface:
@@ -177,7 +177,7 @@ $$
 V_{\max,s}=
 \begin{cases}
 V_{\max,\mathrm{input}},&\text{surface input},\\
-s_{\mathrm{sg}}V_{\max,\mathrm{input}},&\text{gradient input}.
+V_{\max,\mathrm{input}}/s_{\mathrm{sg}},&\text{gradient input}.
 \end{cases}
 $$
 
@@ -200,7 +200,7 @@ The profile receives
 $$
 V_m=
 \begin{cases}
-V_{\mathrm{rot},s}/s_{\mathrm{sg}},&\text{gradient-native profile},\\
+s_{\mathrm{sg}}V_{\mathrm{rot},s},&\text{gradient-native profile},\\
 V_{\mathrm{rot},s},&\text{surface-native profile}.
 \end{cases}
 $$
@@ -211,8 +211,8 @@ and translation speed of $5\ \mathrm{m\,s^{-1}}$ give
 $$
 A=2.8\ \mathrm{m\,s^{-1}},
 \qquad
-V_m=\frac{50-2.8}{0.9}
-\simeq52.44\ \mathrm{m\,s^{-1}}
+V_m=\frac{1}{0.85}(50-2.8)
+\simeq55.53\ \mathrm{m\,s^{-1}}
 $$
 
 for Holland (1980). When $V_{\mathrm{rot},s}\leq0$, profile evaluation is skipped
@@ -441,14 +441,14 @@ D(\mathbf{x})=
 \begin{cases}
 D_{\mathrm{rough}}(\mathbf{x}),&
 \text{gradient profile with roughness downscaling},\\
-s_{\mathrm{sg}},&
+1/s_{\mathrm{sg}},&
 \text{gradient profile without explicit downscaling},\\
 1,&\text{surface-native profile}.
 \end{cases}
 $$
 
 Custom grid-aligned downscalers can supply $D$ instead of `SurfaceRoughness`.
-Explicit downscaling replaces the uniform $s_{\mathrm{sg}}$ fallback; the two
+Explicit downscaling replaces the uniform $1/s_{\mathrm{sg}}$ fallback; the two
 factors are not multiplied together. Surface-native profiles reject an explicit
 gradient-to-surface downscaler.
 
@@ -700,7 +700,8 @@ return-period curve of a merged event catalogue.
 - Output speeds inherit the input catalogue's averaging-time convention.
   Conversion to gusts or between sustained-wind averaging periods is not
   implemented.
-- $s_{\mathrm{sg}}=0.9$ is a configurable speed ratio; it is not itself a
+- $s_{\mathrm{sg}}=1/0.85$ is the default configurable surface-to-gradient
+  multiplier; it is not itself a
   calibrated height or a land-cover-dependent reduction. The gradient-reference
   height used by roughness downscaling still requires calibration.
 - Temporal and spatial sampling, grid resolution, the evaluation cutoff and the

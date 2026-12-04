@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from malkus.wind.levels import DEFAULT_SURF_TO_GRAD, validate_surf_to_grad
+
 
 @dataclass(frozen=True)
 class CalibrationSettings:
@@ -12,5 +14,8 @@ class CalibrationSettings:
     window_hours: float = 12.0
     minimum_observations: int = 3
     observation_floor_ms: float = 1.0
-    surf_to_grad: float = 0.85
+    surf_to_grad: float = DEFAULT_SURF_TO_GRAD
     evaluation_radius_m: float = 1_000_000
+
+    def __post_init__(self) -> None:
+        validate_surf_to_grad(self.surf_to_grad)

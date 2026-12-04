@@ -31,7 +31,7 @@ def test_timestep_roundtrip_has_independent_time_axes(tmp_path, multi_trackset, 
     assert reopened.data.year.values.tolist() == [2000, 2001]
     assert reopened.data.attrs["input_wind_level"] == "surface"
     assert reopened.data.attrs["profile_wind_level"] == "gradient"
-    assert reopened.data.attrs["surf_to_grad"] == 0.9
+    assert reopened.data.attrs["surf_to_grad"] == 1 / 0.85
     sizes = []
     for event_id in reopened.event_ids:
         event = reopened.get_event(event_id)
@@ -176,7 +176,7 @@ def test_all_profile_evaluations_can_fail_without_stopping_run(multi_trackset, g
 
 
 @pytest.mark.parametrize("changed", [
-    {"surf_to_grad": 0.8}, {"interpolation_frequency": "3h"},
+    {"surf_to_grad": 1 / 0.8}, {"interpolation_frequency": "3h"},
     {"downscaling": lambda grid: np.full(grid.shape, 0.5)},
 ])
 def test_partition_writes_reject_incompatible_provenance(tmp_path, multi_trackset, grid, changed):
@@ -262,7 +262,7 @@ def test_resume_reuses_completed_events_and_validates_settings(tmp_path, multi_t
     assert extra.complete
     xr.testing.assert_allclose(footprints.data, compute_footprints(extra).data)
     with pytest.raises(ValueError, match="surf_to_grad"):
-        compute_winds(tracks, grid, timestep_output=store, resume=True, surf_to_grad=0.8)
+        compute_winds(tracks, grid, timestep_output=store, resume=True, surf_to_grad=1 / 0.8)
 
 
 def test_same_downscaler_type_with_changed_factors_is_rejected(tmp_path, multi_trackset, grid):

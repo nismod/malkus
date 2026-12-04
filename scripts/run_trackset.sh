@@ -11,7 +11,8 @@ Usage: run_trackset.sh \
   --tracks PATH --land-cover PATH --roughness-mapping PATH
 
 --return-periods accepts a comma-separated list, for example: 5,10,20,50,100.
-Optional: --input-wind-level surface|gradient --surf-to-grad 0.9 --gradient-height-m 18
+Optional: --input-wind-level surface|gradient --surf-to-grad FACTOR --gradient-height-m 18
+--surf-to-grad is Vgradient / Vsurface; default: 1/0.85 (approximately 1.17647).
 EOF
 }
 
@@ -26,7 +27,7 @@ TRACKS=""
 LAND_COVER=""
 ROUGHNESS_MAPPING=""
 INPUT_WIND_LEVEL="surface"
-SURF_TO_GRAD="0.9"
+SURF_TO_GRAD=""  # Omit the option to inherit Python's DEFAULT_SURF_TO_GRAD = 1 / 0.85.
 GRADIENT_HEIGHT_M="18"
 
 while (($#)); do
@@ -48,6 +49,11 @@ while (($#)); do
         *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
+
+SURF_TO_GRAD_ARGS=()
+if [[ -n "$SURF_TO_GRAD" ]]; then
+    SURF_TO_GRAD_ARGS=(--surf-to-grad "$SURF_TO_GRAD")
+fi
 
 if [[ -z "$NAME" || ${#BBOX[@]} -ne 4 || -z "$GRID_RESOLUTION" || \
       -z "$RETURN_PERIODS_CSV" || -z "$MAX_CPUS" || \
@@ -97,7 +103,7 @@ pixi run python scripts/trackset_to_rp_maps.py \
     --wind-fields "$WIND_FIELDS" \
     --wind-timesteps "$WIND_TIMESTEPS" \
     --input-wind-level "$INPUT_WIND_LEVEL" \
-    --surf-to-grad "$SURF_TO_GRAD" \
+    "${SURF_TO_GRAD_ARGS[@]}" \
     --gradient-height-m "$GRADIENT_HEIGHT_M" \
     --rp-maps "$RP_STORE" \
     --rp-geotiffs "$RP_GEOTIFFS" \

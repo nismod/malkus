@@ -20,7 +20,7 @@ and used when replaying that run for plotting.
 | `window_hours` | 12 | `--window-hours` (half-width) |
 | `minimum_observations` | 3 | `--minimum-observations` |
 | `observation_floor_ms` | 1 | `--observation-floor-ms` |
-| `surf_to_grad` | 0.85 | `--surf-to-grad` |
+| `surf_to_grad` | `1 / 0.85` ≈ 1.17647 | `--surf-to-grad` |
 | `surface_height_m` | 10 | Edit the shared default |
 | `evaluation_radius_m` | 1,000,000 | Edit the shared default |
 
@@ -44,7 +44,12 @@ pixi run python scripts/calibrate.py --response peak
 
 Use `--tracks`, `--bbox`, `--land-cover`, `--roughness-mapping`, `--cache-dir`
 and `--output-dir` to change inputs and destinations. `--surf-to-grad`
-overrides the default ratio. A different height scan can be requested with:
+overrides the surface-to-gradient multiplier $V_g/V_s$, which must be finite
+and at least one. The shared wind default is stored as `1 / 0.85` in
+[`wind/levels.py`](../src/malkus/wind/levels.py). Surface rotational vmax is
+multiplied by this factor before profile evaluation. The evaluated gradient
+winds are then reduced using roughness factors for each candidate height.
+A different height scan can be requested with:
 
 ```bash
 pixi run python scripts/calibrate.py \
@@ -122,8 +127,9 @@ winds or sampling, rather than a uniform speed bias. Roots are never
 extrapolated beyond the candidate range or replaced by a boundary minimum.
 
 The fitted height is an effective model parameter. It is not automatically
-written into production settings. Production wind defaults, including its
-18 m roughness height and 0.9 conversion ratio, are separate from calibration.
+written into production settings. The production roughness height remains
+18 m, separate from the fitted calibration height. Production and calibration
+share the surface-to-gradient multiplier default of `1 / 0.85`.
 
 ## Results
 

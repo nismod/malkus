@@ -60,7 +60,7 @@ wind_footprints = compute_winds(
     trackset,
     grid,
     interpolation_frequency="30min",
-    surf_to_grad=0.9,
+    surf_to_grad=1 / 0.85,
     downscaling=surface_roughness,
     output=initialize_wind_footprints("footprints.zarr", trackset, grid),
     timestep_output=wind_timesteps,  # optional: save vectors while computing maxima
@@ -68,44 +68,17 @@ wind_footprints = compute_winds(
 ```
 
 `compute_winds` returns a `WindFootprintSet` with the maximum instantaneous
-speed at each cell, `max_time(hypot(u_east_ms, v_north_ms))`. Omit `output` to
-return footprints in memory. Omit `timestep_output` to compute footprints
-without saving vectors.
+speed at each cell, `max_time(hypot(u_east_ms, v_north_ms))`. Omit
+`timestep_output` to compute only footprints, without saving vectors.
 
-`WindFieldSet` is disk-backed only. `wind_timesteps.data` describes its event
-catalogue; `wind_timesteps.get_event(event_id)` returns an xarray Dataset with
-`u_east_ms` and `v_north_ms` on `(time, lat, lon)`. Each event has its own UTC
-time axis.
-
-Holland (1980) takes gradient-level vmax and produces gradient winds. The ratio
-`surf_to_grad = Vsurface / Vgradient` defaults to 0.9, so surface vmax is divided
-by 0.9 before evaluating Holland. Earth-relative inputs first have surface
-advection subtracted to obtain rotational vmax; eye-relative inputs skip this
-subtraction. Rotational winds are then downscaled using roughness factors,
-before the surface Lin–Chavas background vector is added. Without a downscaling
-method, gradient winds are multiplied by the uniform `surf_to_grad` ratio.
-Surface-native profiles bypass gradient conversion and downscaling.
-
-Custom profiles must declare their native level with
-`WindProfile(evaluator, WindLevel.SURFACE)` or `WindLevel.GRADIENT`. Direct
-`holland_1980(...)` calls still take and return gradient quantities.
+`WindFieldSet` contains fields evolving through time. `wind_timesteps.data`
+describes its event catalogue; `wind_timesteps.get_event(event_id)` returns an
+xarray Dataset with `u_east_ms` and `v_north_ms` on `(time, lat, lon)`. Each
+event has its own UTC time axis.
 
 The wind calculation streams one timestep at a time, updating a running
 maximum and optionally writing vectors in the same pass. Saved timesteps can
 also be reduced later with `compute_footprints(WindFieldSet.open(path))`.
-
-Wind-evaluation failures are logged with the event ID, timestamp and error, and
-both vector components are set to zero for the affected timestep. Subsequent
-timesteps and events continue, and these zero-filled slices can be reduced to
-footprints normally.
-
-Timestep stores use one Zarr group per event; incomplete events cannot be reduced
-to footprints. Existing stores can be reopened with `WindFieldSet.open(path)`.
-Initialize timestep stores at new paths; completed events cannot be overwritten.
-To resume an interrupted calculation, reopen its timestep store and pass it as
-`timestep_output` with `resume=True`; calculation settings must match. Existing
-footprints can similarly be reopened with `WindFootprintSet.open(path)` and
-passed as `output`. The catalogue script resumes matching stores automatically.
 
 And lastly, find the annual maxima and produce wind speed exceedance maps for
 given return periods. These can be written to disk as Zarr and/or sets of
@@ -165,17 +138,16 @@ Run the airport-observation calibration with:
 pixi run python scripts/calibrate.py
 ```
 
-This uses hourly model winds from regional IBTrACS tracks and cached NOAA ISD
+This uses hourly model winds from regional IBTrACS tracks and NOAA ISD
 observations. Shared defaults in `src/malkus/calibration/settings.py` select
-passages within 200 km, a ±12-hour window and at least three valid paired observations.
-Use `--max-distance-km`, `--window-hours`, `--minimum-observations` and
-`--observation-floor-ms` to override the selection thresholds for a run.
-Every paired hour counts equally. Both mean log bias and matched event peaks
-are fitted; `--response peak` selects the peak estimate as primary.
-Calibration defaults to `surf_to_grad=0.85`.
-Results go to `data/out/calibration/lesser-antilles/`; fitted heights do not
-automatically change production defaults.
-See [calibration.md](docs/calibration.md) for settings and outputs.
+passages within a filter radius, time window and a minimum of n valid paired
+observations.  Use `--max-distance-km`, `--window-hours`,
+`--minimum-observations` and `--observation-floor-ms` to override the selection
+thresholds for a run.  Every paired hour counts equally. Both mean log bias and
+matched event peaks are fitted; `--response peak` selects the peak estimate as
+primary. Results go to `data/out/calibration/lesser-antilles/`; fitted heights
+do not automatically change production defaults. See
+[calibration.md](docs/calibration.md) for settings and outputs.
 
 Generate the diagnostic plots and selection-sensitivity checks:
 
@@ -183,12 +155,6 @@ Generate the diagnostic plots and selection-sensitivity checks:
 pixi run python scripts/plot_calibration.py \
   data/out/calibration/lesser-antilles --run-sensitivity
 ```
-
-The PNG/PDF figures and `plots.html` gallery are saved alongside the results.
-Standard figures are 9 × 6 inches; plot 8 is a larger station-event residual
-matrix with small square cells. Individual station-event plots use common limits
-of ±30 hours and 0–30 m/s, and are saved under
-`event_station_panels/`, with its own HTML index.
 
 ## Development
 
