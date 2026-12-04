@@ -8,7 +8,7 @@ from urllib.parse import quote
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
+from matplotlib.colors import LinearSegmentedColormap, LogNorm, TwoSlopeNorm
 from matplotlib.font_manager import FontProperties
 from matplotlib.lines import Line2D
 from matplotlib.textpath import TextPath
@@ -64,7 +64,7 @@ def _legend(fig, colours, labels):
                [labels[s] for s in colours], loc="outside lower center", ncol=4, fontsize=5.5, frameon=False)
 
 
-def _full_event_station_curves(case):
+def _full_event_station_curves(case, heights=None):
     """Replay saved wind settings for the individual station-event figures."""
 
     settings = CalibrationSettings(**case.summary["settings"])
@@ -76,21 +76,24 @@ def _full_event_station_curves(case):
     matched = case.at_height(case.hourly)
     tracks = tracks._with_tracks(tracks.tracks.loc[tracks.tracks.track_id.isin(matched.event_id.unique())])
     model = StationWindModel.from_trackset(tracks, case.stations, settings)
-    winds = model.vectors(case.diagnostic_height)
+    heights = [case.diagnostic_height] if heights is None else np.unique(heights)
     station_indices = {station: index for index, station in enumerate(case.stations.station_id)}
-    curves, names = {}, {}
-    for key in matched.groupby(PAIR, sort=False).groups:
-        event, station = key
-        track = model.tracks[event]
-        index = station_indices[station]
-        curves[key] = pd.DataFrame({
-            "time_utc": track.time_utc.to_numpy(),
-            "modelled_speed_ms": np.hypot(winds[event][:, 0, index], winds[event][:, 1, index]),
-        })
+    curves = {key: [] for key in matched.groupby(PAIR, sort=False).groups}
+    for height in heights:
+        winds = model.vectors(float(height))
+        for (event, station), frames in curves.items():
+            track = model.tracks[event]
+            index = station_indices[station]
+            frames.append(pd.DataFrame({
+                "time_utc": track.time_utc.to_numpy(), "height_m": height,
+                "modelled_speed_ms": np.hypot(winds[event][:, 0, index], winds[event][:, 1, index]),
+            }))
+    names = {}
+    for event, track in model.tracks.items():
         values = track.get("name", pd.Series(dtype=str)).dropna().astype(str).str.strip()
         values = values.loc[~values.str.upper().isin(["", "NOT_NAMED", "NOT NAMED", "UNNAMED", "NONAME", "UNKNOWN", "NAN"])]
         names[event] = values.iloc[0] if len(values) else ""
-    return curves, names
+    return {key: pd.concat(frames, ignore_index=True) for key, frames in curves.items()}, names
 
 
 def station_event_plots(case, output):
@@ -98,7 +101,14 @@ def station_event_plots(case, output):
 
     hourly = case.at_height(case.hourly)
     pairs = case.at_height(case.pairs).set_index(PAIR)
-    curves, storm_names = _full_event_station_curves(case)
+    fits = {
+        response: estimate["height_m"] for response, estimate in case.summary["estimates"].items()
+        if estimate["status"] == "ok"
+    }
+    heights = np.unique([*case.heights, *fits.values(), case.diagnostic_height])
+    curves, storm_names = _full_event_station_curves(case, heights)
+    height_colours = plt.colormaps["viridis"]
+    height_norm = LogNorm(vmin=case.heights.min(), vmax=case.heights.max())
     groups = dict(list(hourly.groupby(PAIR, sort=False)))
     stations = case.stations.set_index("station_id")
     window = case.summary["settings"]["window_hours"]
@@ -115,23 +125,40 @@ def station_event_plots(case, output):
         cpa = data.closest_approach_utc.iloc[0]
         row = pairs.loc[key]
         airport = stations.loc[station]
+        country = airport.get("country")
+        if pd.isna(country) or not str(country).strip():
+            country = airport_country(airport.icao)
+        airport_title = f"{country} · {airport['name']}"
         storm = f"{storm_names[event]} ({event})" if storm_names[event] else event
-        x = (display.time_utc - cpa).dt.total_seconds().to_numpy() / 3600
         observed_x = (data.time_utc - cpa).dt.total_seconds().to_numpy() / 3600
 
         fig, ax = plt.subplots(figsize=FIGURE_SIZE, layout="constrained")
         ax.plot(*_gapped(observed_x, data.observed_speed_ms), color="#333333",
-                marker="o", markersize=3, lw=0.8, label="Observed")
-        ax.plot(x, display.modelled_speed_ms, color=ORANGE, lw=1.3,
-                label=f"Model, h={case.diagnostic_height:,.0f} m")
+                marker="o", markersize=3, lw=0.8, label="Observed", zorder=4)
+        by_height = dict(list(display.groupby("height_m", sort=False)))
+        for height in case.heights:
+            curve = by_height[height]
+            x = (curve.time_utc - cpa).dt.total_seconds().to_numpy() / 3600
+            ax.plot(x, curve.modelled_speed_ms, color=height_colours(height_norm(height)),
+                    alpha=0.5, lw=0.8)
+        for response, colour, style in [("mean", BLUE, "-"), ("peak", ORANGE, "--")]:
+            if response in fits:
+                height = fits[response]
+                curve = by_height[height]
+                x = (curve.time_utc - cpa).dt.total_seconds().to_numpy() / 3600
+                ax.plot(x, curve.modelled_speed_ms, color=colour, ls=style, alpha=0.5,
+                        lw=2, zorder=3, label=f"Best {response} fit, h={height:,.1f} m")
+        fig.colorbar(plt.cm.ScalarMappable(norm=height_norm, cmap=height_colours), ax=ax,
+                     label="Candidate gradient height h [m]", fraction=0.05, pad=0.02)
         ax.axvspan(-window, window, color="#c8dbe8", alpha=0.28, zorder=-2)
         ax.axvline(0, color="#777777", lw=0.6, ls=":")
-        ax.text(0.98, 0.97, f"Log ratios: mean {row['mean']:+.2f}; peak {row.peak:+.2f}\nn={int(row.hours)} paired obs",
+        ax.text(0.98, 0.97, f"Log ratios at h={case.diagnostic_height:,.0f} m:\n"
+                f"mean {row['mean']:+.2f}; peak {row.peak:+.2f}\nn={int(row.hours)} paired obs",
                 transform=ax.transAxes, va="top", ha="right", fontsize=9,
                 bbox=dict(facecolor="white", edgecolor="none", alpha=0.85))
         ax.set(xlabel="Hours from closest approach", ylabel="Wind speed [m/s]",
                xlim=(-30, 30), ylim=(0, 30))
-        ax.set_title(f"{storm}\n{fill(airport['name'], width=60)} · {airport.icao} ({station})",
+        ax.set_title(f"{storm}\n{fill(airport_title, width=60)} · {airport.icao} ({station})",
                      fontsize=10, pad=8)
         ax.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=True))
         ax.tick_params(axis="both", labelsize=8)
@@ -142,13 +169,14 @@ def station_event_plots(case, output):
         fig.savefig(folder / filename, dpi=180)
         plt.close(fig)
         records.append({"event_id": event, "storm_name": storm_names[event], "station_id": station,
-                        "airport_name": airport["name"], "icao": airport.icao, "filename": filename,
+                        "country": country, "airport_name": airport["name"], "icao": airport.icao, "filename": filename,
                         "height_m": case.diagnostic_height, "closest_approach_utc": cpa,
+                        "mean_fit_height_m": fits.get("mean"), "peak_fit_height_m": fits.get("peak"),
                         "closest_distance_km": data.closest_distance_km.iloc[0],
-                        "model_hours": len(display), "model_start_utc": display.time_utc.iloc[0],
-                        "model_end_utc": display.time_utc.iloc[-1],
+                        "model_height_count": len(heights), "model_hours": display.time_utc.nunique(),
+                        "model_start_utc": display.time_utc.min(), "model_end_utc": display.time_utc.max(),
                         "hours": int(row.hours), "mean_log_ratio": row["mean"], "peak_log_ratio": row.peak})
-        cards.append(f'<article><a href="{quote(filename)}"><h2>{escape(storm)} · {escape(airport["name"])} ({escape(airport.icao)})</h2>'
+        cards.append(f'<article><a href="{quote(filename)}"><h2>{escape(storm)} · {escape(airport_title)} ({escape(airport.icao)})</h2>'
                      f'<img src="{quote(filename)}" loading="lazy"></a></article>')
     index = pd.DataFrame(records)
     index.to_csv(index_path, index=False)
