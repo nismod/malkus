@@ -47,8 +47,11 @@ and `--output-dir` to change inputs and destinations. `--surf-to-grad`
 overrides the surface-to-gradient multiplier $V_g/V_s$, which must be finite
 and at least one. The shared wind default is stored as `1 / 0.85` in
 [`wind/levels.py`](../src/malkus/wind/levels.py). Surface rotational vmax is
-multiplied by this factor before profile evaluation. The evaluated gradient
-winds are then reduced using roughness factors for each candidate height.
+multiplied by this factor before profile evaluation. The reference surface
+background is converted with the same multiplier and combined with the
+gradient-level rotation. Roughness factors for each candidate height reduce
+the total vector to the surface.
+
 A different height scan can be requested with:
 
 ```bash

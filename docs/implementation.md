@@ -344,12 +344,10 @@ storage, including any zero-filled evaluation failures; resume does not retry
 those failures inside a completed event.
 
 Provenance includes the input wind level and reference frame, source family,
-profile name and level, vector assembly method (`wind_vector_assembly`),
-conversion factor, interpolation settings, evaluation radius and downscaling
-settings. A SHA-256 digest of the actual scale-factor
+profile name and level, conversion factor, interpolation settings, evaluation
+radius and downscaling settings. A SHA-256 digest of the actual scale-factor
 array detects changed factors even when the callable type is unchanged.
-Completed outputs require complete, matching calculation metadata. Conflicting
-settings or missing metadata are rejected before new event writes.
+Conflicting settings are rejected before new event writes.
 
 ## 5. Event footprints and return-period maps
 

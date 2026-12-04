@@ -21,7 +21,7 @@ import zarr
 from malkus.hazard.grid.grid import PointCloud, RegularGrid
 from malkus.tracks.trackset import TrackSet
 from malkus.wind.env_pressure import ENV_PRESSURE
-from malkus.wind.evaluate import WIND_VECTOR_ASSEMBLY, evaluate_at_points
+from malkus.wind.evaluate import evaluate_at_points
 from malkus.wind.interpolate import derive_track_motion, interpolate_track
 from malkus.wind.levels import DEFAULT_SURF_TO_GRAD, WindLevel, validate_surf_to_grad
 from malkus.wind.profiles import WindProfile, holland_1980
@@ -216,7 +216,6 @@ def compute_winds(
         "input_wind_speed_reference": reference.value,
         "wind_profile": profile.name,
         "profile_wind_level": profile.wind_level.value,
-        "wind_vector_assembly": WIND_VECTOR_ASSEMBLY,
         "surf_to_grad": float(surf_to_grad),
         "interpolation_frequency": interpolation_frequency,
         "interpolation_spacing_factor": interpolation_spacing_factor,
@@ -312,10 +311,6 @@ def _prepare_output(
     if completed and not resume:
         raise ValueError("Wind outputs already exist for requested events")
     root = zarr.open_group(output.path, mode="r+")
-    if complete.any():
-        missing = set(provenance).difference(root.attrs)
-        if missing:
-            raise ValueError(f"Completed wind outputs are missing calculation metadata: {sorted(missing)}")
     _set_provenance(root, provenance)
     return root, indices, completed
 

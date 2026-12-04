@@ -11,9 +11,6 @@ from .levels import DEFAULT_SURF_TO_GRAD, WindLevel, validate_surf_to_grad
 from .profiles import WindProfile, holland_1980
 
 
-WIND_VECTOR_ASSEMBLY = "total_wind_downscaling"
-
-
 def evaluate_at_points(
     lons: np.ndarray,
     lats: np.ndarray,

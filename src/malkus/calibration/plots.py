@@ -1,5 +1,6 @@
 """Scientific diagnostic figures for saved airport calibrations."""
 
+from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from pathlib import Path
 from textwrap import fill
@@ -19,13 +20,14 @@ import pandas as pd
 from malkus.tracks.trackset import TrackSet
 
 from .diagnostics import CalibrationCase
-from .height import PAIR, StationWindModel, fit_bias, random_effects
-from .isd import airport_country
+from .height import PAIR, StationWindModel, fit_bias, match_observations, random_effects
+from .isd import HOURLY_URL, airport_country, download, read_winds
 from .settings import CalibrationSettings
 
 
 BLUE, ORANGE = "#2166ac", "#c65d18"
 FIGURE_SIZE = (9, 6)
+STATION_EVENT_WINDOW_HOURS = (-30, 30)
 CAPTIONS = {
     "02_hourly_residuals": "One line per event-station; colours identify stations. Gaps in reports break the lines. Hours within a pair are dependent.",
     "03_mean_bias": "Mean log bias with ±1 standard error. The separate strip shows approximate 95% delta-method height intervals. Curves stop at the evaluated scan limits.",
@@ -96,11 +98,42 @@ def _full_event_station_curves(case, heights=None):
     return {key: pd.concat(frames, ignore_index=True) for key, frames in curves.items()}, names
 
 
+def _event_station_observations(case, hourly):
+    """Load valid routine reports over the display window, without fit filters."""
+
+    windows = hourly.groupby(PAIR, as_index=False).closest_approach_utc.first()
+    windows["start"] = windows.closest_approach_utc + pd.Timedelta(hours=STATION_EVENT_WINDOW_HOURS[0])
+    windows["end"] = windows.closest_approach_utc + pd.Timedelta(hours=STATION_EVENT_WINDOW_HOURS[1])
+    requested = {}
+    for window in windows.itertuples(index=False):
+        for year in range(window.start.year, window.end.year + 1):
+            requested.setdefault((window.station_id, year), []).append((window.start, window.end))
+    cache = Path(case.summary["inputs"]["cache_dir"])
+
+    def load(item):
+        (station, year), intervals = item
+        path = download(HOURLY_URL.format(year=year, station_id=station), cache / str(year) / f"{station}.csv")
+        if path is None:
+            return None
+        reports = read_winds(path)
+        keep = np.zeros(len(reports), dtype=bool)
+        for start, end in intervals:
+            keep |= reports.time_utc.between(start, end).to_numpy()
+        return reports.loc[keep]
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        tables = [table for table in executor.map(load, requested.items()) if table is not None]
+    if not tables:
+        return hourly.iloc[:0]
+    return match_observations(windows, pd.concat(tables, ignore_index=True))
+
+
 def station_event_plots(case, output):
     """Save one station-event PNG with the same fixed axes for every pair."""
 
     hourly = case.at_height(case.hourly)
     pairs = case.at_height(case.pairs).set_index(PAIR)
+    observation_groups = dict(list(_event_station_observations(case, hourly).groupby(PAIR, sort=False)))
     fits = {
         response: estimate["height_m"] for response, estimate in case.summary["estimates"].items()
         if estimate["status"] == "ok"
@@ -130,10 +163,11 @@ def station_event_plots(case, output):
             country = airport_country(airport.icao)
         airport_title = f"{country} · {airport['name']}"
         storm = f"{storm_names[event]} ({event})" if storm_names[event] else event
-        observed_x = (data.time_utc - cpa).dt.total_seconds().to_numpy() / 3600
+        observed = observation_groups.get(key, data.iloc[:0]).sort_values("time_utc")
+        observed_x = (observed.time_utc - cpa).dt.total_seconds().to_numpy() / 3600
 
         fig, ax = plt.subplots(figsize=FIGURE_SIZE, layout="constrained")
-        ax.plot(*_gapped(observed_x, data.observed_speed_ms), color="#333333",
+        ax.plot(*_gapped(observed_x, observed.observed_speed_ms), color="#333333",
                 marker="o", markersize=3, lw=0.8, label="Observed", zorder=4)
         by_height = dict(list(display.groupby("height_m", sort=False)))
         for height in case.heights:
@@ -153,11 +187,11 @@ def station_event_plots(case, output):
         ax.axvspan(-window, window, color="#c8dbe8", alpha=0.28, zorder=-2)
         ax.axvline(0, color="#777777", lw=0.6, ls=":")
         ax.text(0.98, 0.97, f"Log ratios at h={case.diagnostic_height:,.0f} m:\n"
-                f"mean {row['mean']:+.2f}; peak {row.peak:+.2f}\nn={int(row.hours)} paired obs",
+                f"mean {row['mean']:+.2f}; peak {row.peak:+.2f}\nn={int(row.hours)} calibration obs",
                 transform=ax.transAxes, va="top", ha="right", fontsize=9,
                 bbox=dict(facecolor="white", edgecolor="none", alpha=0.85))
         ax.set(xlabel="Hours from closest approach", ylabel="Wind speed [m/s]",
-               xlim=(-30, 30), ylim=(0, 30))
+               xlim=STATION_EVENT_WINDOW_HOURS, ylim=(0, 30))
         ax.set_title(f"{storm}\n{fill(airport_title, width=60)} · {airport.icao} ({station})",
                      fontsize=10, pad=8)
         ax.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=True))
@@ -175,6 +209,8 @@ def station_event_plots(case, output):
                         "closest_distance_km": data.closest_distance_km.iloc[0],
                         "model_height_count": len(heights), "model_hours": display.time_utc.nunique(),
                         "model_start_utc": display.time_utc.min(), "model_end_utc": display.time_utc.max(),
+                        "observations": len(observed), "observation_start_utc": observed.time_utc.min(),
+                        "observation_end_utc": observed.time_utc.max(),
                         "hours": int(row.hours), "mean_log_ratio": row["mean"], "peak_log_ratio": row.peak})
         cards.append(f'<article><a href="{quote(filename)}"><h2>{escape(storm)} · {escape(airport_title)} ({escape(airport.icao)})</h2>'
                      f'<img src="{quote(filename)}" loading="lazy"></a></article>')
