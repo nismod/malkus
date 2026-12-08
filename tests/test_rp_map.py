@@ -7,6 +7,7 @@ import xarray as xr
 import zarr
 
 from malkus import (
+    PressureFootprintSet,
     RegularGrid,
     ReturnPeriodMapSet,
     TrackSet,
@@ -102,12 +103,63 @@ def test_return_period_map_set_writes_north_up_geotiffs_and_overwrites(tmp_path)
         np.testing.assert_allclose(raster.read(1), [[3.0, 4.0], [1.0, 2.0]])
         assert raster.tags()["return_period_years"] == "10"
         assert raster.tags()["units"] == "m s-1"
+        assert raster.tags()["variable"] == "max_wind_speed_ms"
         assert raster.tags()["model_family"] == "emanuel"
         assert raster.tags()["wind_level"] == "surface"
     maps.data.values[0, 0, 0] = 9.0
     maps.write_geotiffs(tmp_path / "maps")
     with rasterio.open(paths[0]) as raster:
         np.testing.assert_allclose(raster.read(1), [[3.0, 4.0], [9.0, 2.0]])
+
+
+def test_geotiff_export_checks_quantity_before_writing_any_maps(tmp_path):
+    pressure = tmp_path / "return_period_20_year.tif"
+    with rasterio.open(
+        pressure, "w", driver="GTiff", width=1, height=1, count=1, dtype="float32",
+        crs="EPSG:4326", transform=rasterio.transform.from_origin(119.5, 10.5, 1.0, 1.0),
+    ) as previous:
+        previous.write(np.array([[950]], dtype=np.float32), 1)
+        previous.update_tags(units="mbar")
+    wind = ReturnPeriodMapSet(data=xr.DataArray(
+        [[[30]], [[40]]],
+        dims=("return_period", "lat", "lon"),
+        coords={"return_period": [5.0, 20.0], "lat": [10.0], "lon": [120.0]},
+        name="max_wind_speed_ms",
+        attrs={"grid_resolution_deg": 1.0},
+    ))
+    with pytest.raises(ValueError, match="Cannot replace pressure output.*with wind maps"):
+        wind.write_geotiffs(tmp_path)
+    assert not (tmp_path / "return_period_5_year.tif").exists()
+    with rasterio.open(pressure) as previous:
+        assert previous.read(1).item() == 950
+
+
+def test_zarr_map_writers_allow_same_quantity_and_reject_other_quantity(tmp_path):
+    dataset = xr.Dataset(
+        {
+            "max_wind_speed_ms": (("event", "lat", "lon"), [[[30.0]]]),
+            "min_sea_level_pressure_mbar": (("event", "lat", "lon"), [[[950.0]]]),
+            "computed": ("event", [True]),
+        },
+        coords={"event": ["a"], "year": ("event", [2000]), "lat": [10.0], "lon": [120.0]},
+        attrs={"grid_resolution_deg": 1.0, "year_bounds": [2000, 2000]},
+    )
+    wind = WindFootprintSet(dataset=dataset.drop_vars("min_sea_level_pressure_mbar"))
+    pressure = PressureFootprintSet(dataset=dataset.drop_vars("max_wind_speed_ms"))
+    wind_path = tmp_path / "wind.zarr"
+    wind_maps = return_period_maps(wind, [2], output=wind_path)
+    with pytest.raises(ValueError, match="Cannot replace wind output.*with pressure maps"):
+        return_period_maps(pressure, [2], background_basin="NA", output=wind_path)
+    assert wind_maps.data.item() == 30
+    wind.data["max_wind_speed_ms"].values[...] = 40
+    assert return_period_maps(wind, [2], output=wind_path).data.item() == 40
+
+    pressure_maps = return_period_maps(pressure, [2], background_basin="NA")
+    pool_path = tmp_path / "pool.zarr"
+    pool_return_period_maps([pressure_maps], output=pool_path)
+    with pytest.raises(ValueError, match="Cannot replace pressure output.*with wind maps"):
+        pool_return_period_maps([wind_maps], output=pool_path)
+    assert pool_return_period_maps([pressure_maps], output=pool_path).mean_sea_level_pressure_mbar.item() == 950
 
 
 def test_return_period_rejects_incomplete_stores(

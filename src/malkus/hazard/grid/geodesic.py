@@ -81,7 +81,7 @@ def bearing_and_great_circle_distance(
     )
 
     # angles separating points
-    θ = 2 * np.arcsin(np.sqrt(a))
+    θ = 2 * np.arcsin(np.sqrt(np.minimum(a, 1.0)))
 
     # +/- 10km depending on (mostly) latitude
     earth_radius_m = 6371000

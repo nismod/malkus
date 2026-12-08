@@ -9,6 +9,7 @@ from numbers import Real
 from pathlib import Path
 
 from malkus import ReturnPeriodMapSet, pool_return_period_maps
+from malkus.hazard.footprint import PRESSURE_VARIABLE, WIND_VARIABLE
 
 def main() -> None:
     logging.basicConfig(format="%(levelname)s: %(message)s", level=logging.INFO)
@@ -16,6 +17,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input_root", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--quantity", choices=("wind", "pressure"), default="wind")
     parser.add_argument(
         "--epoch-before",
         type=int,
@@ -39,11 +41,14 @@ def main() -> None:
     ):
         parser.error("--epoch-after must be less than --epoch-before")
     selected = []
+    variable = PRESSURE_VARIABLE if args.quantity == "pressure" else WIND_VARIABLE
     for path in sorted(args.input_root.rglob("*.zarr")):
         try:
             maps = ReturnPeriodMapSet.open(path)
         except (KeyError, ValueError, OSError, TypeError) as error:
             logging.info("Skipping %s: not a return-period map (%s)", path, error)
+            continue
+        if maps.data.name != variable:
             continue
         if args.epoch_before is not None or args.epoch_after is not None:
             epoch = maps.data.attrs.get("epoch")

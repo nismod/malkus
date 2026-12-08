@@ -1,6 +1,6 @@
 """The primary catalogue object for canonical tropical-cyclone tracks."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from numbers import Integral
 from pathlib import Path
 from typing import Any, Iterator, Sequence
@@ -30,6 +30,7 @@ class TrackSet:
     them in EPSG:4326 whenever a TrackSet is constructed.
     ``wind_level`` describes input vmax independently of its earth/eye-relative
     reference frame and defaults to nominal 10 m surface winds.
+    ``year_bounds`` gives the inclusive catalogue exposure before storm selection.
     """
 
     tracks: gpd.GeoDataFrame
@@ -39,6 +40,7 @@ class TrackSet:
     is_synthetic: bool | None = None
     aoi: tuple[float, float, float, float] | None = None
     wind_level: WindLevel | str = WindLevel.SURFACE
+    year_bounds: tuple[int, int] | None = None
 
     def __post_init__(self) -> None:
         for name in ("is_synthetic", "wind_level"):
@@ -53,6 +55,22 @@ class TrackSet:
             crs="EPSG:4326",
         )
         object.__setattr__(self, "tracks", tracks)
+        observed_years = _observed_year_bounds(tracks["year"])
+        bounds = self.year_bounds
+        if bounds is not None:
+            if len(bounds) != 2 or any(
+                isinstance(year, bool) or not isinstance(year, Integral) for year in bounds
+            ):
+                raise ValueError("year_bounds must contain two integer years")
+            first, last = map(int, bounds)
+            if first > last:
+                raise ValueError("year_bounds must be in ascending order")
+            if observed_years is not None and (first > observed_years[0] or last < observed_years[1]):
+                raise ValueError("year_bounds must include every observed year")
+            bounds = (first, last)
+        else:
+            bounds = observed_years
+        object.__setattr__(self, "year_bounds", bounds)
         source = _normalise_source(self.source)
         reference = _normalise_wind_speed_reference(self.wind_speed_reference)
         expected_reference = (
@@ -130,12 +148,14 @@ class TrackSet:
         search_radius_deg: float | None = None,
         minimum_max_wind_speed_ms: float | None = None,
         n_years: int | None = None,
+        year_bounds: tuple[int, int] | None = None,
     ) -> "TrackSet":
         """Read and filter one or more processed track tables.
 
         Files are read completely one at a time. When filters are supplied,
         bbox filtering is applied first, followed by peak-wind filtering;
         ``n_years`` is applied after the filtered files are concatenated.
+        The year bounds come from all input rows before filtering unless supplied.
         """
         if bbox is None and search_radius_deg is not None:
             raise ValueError("search_radius_deg requires bbox")
@@ -186,6 +206,7 @@ class TrackSet:
                 wind_level=wind_level,
                 is_synthetic=is_synthetic,
                 aoi=bbox,
+                year_bounds=year_bounds,
             )
             if bbox is not None:
                 file_trackset = file_trackset.filter_by_bbox(
@@ -206,6 +227,7 @@ class TrackSet:
             wind_level=wind_level,
             is_synthetic=is_synthetic,
             aoi=bbox,
+            year_bounds=year_bounds if year_bounds is not None else _observed_year_bounds(seen_years),
         )
         if n_years is not None:
             result = result.filter_first_years(n_years)
@@ -267,7 +289,10 @@ class TrackSet:
 
         _validate_positive_count(n)
         tracks = self.tracks.loc[self.tracks["year"] < n].copy()
-        return self._with_tracks(tracks)
+        bounds = None
+        if self.year_bounds is not None and self.year_bounds[0] < n:
+            bounds = (self.year_bounds[0], min(self.year_bounds[1], n - 1))
+        return replace(self, tracks=tracks, year_bounds=bounds)
 
     def filter_by_minimum_max_wind_speed(
         self, minimum_max_wind_speed_ms: float
@@ -339,15 +364,24 @@ class TrackSet:
     def _with_tracks(
         self, tracks: pd.DataFrame, *, metadata: dict[str, Any] | None = None
     ) -> "TrackSet":
-        return TrackSet(
-            tracks,
-            self.metadata if metadata is None else metadata,
-            source=self.source,
-            wind_speed_reference=self.wind_speed_reference,
-            wind_level=self.wind_level,
-            is_synthetic=self.is_synthetic,
-            aoi=self.aoi,
-        )
+        return replace(self, tracks=tracks, metadata=self.metadata if metadata is None else metadata)
+
+
+def _observed_year_bounds(years: pd.Series | set[Any]) -> tuple[int, int] | None:
+    if not len(years):
+        return None
+    if isinstance(years, pd.Series):
+        if not pd.api.types.is_numeric_dtype(years):
+            return None
+        first, last = years.min(), years.max()
+    else:
+        first, last = min(years), max(years)
+    if not all(
+        isinstance(year, (Integral, float, np.floating)) and np.isfinite(year) and year == int(year)
+        for year in (first, last)
+    ):
+        return None
+    return int(first), int(last)
 
 
 def _normalise_source(source: TrackSource | str | None) -> TrackSource | str | None:

@@ -21,15 +21,19 @@ def interpolate_track(
     frequency: str = "1h",
     *,
     spacing_factor: float | None = None,
+    preserve_observations: bool = False,
+    extra_columns: tuple[str, ...] = (),
 ) -> pd.DataFrame:
     """Interpolate a track on a regular time or adaptive spatial interval.
 
     When ``spacing_factor`` is supplied, successive eye positions are spaced
     by approximately ``spacing_factor * radius_to_max_winds``.  The regular
-    frequency path is retained when it is ``None``.
+    frequency path is retained when it is ``None``. Both paths can also keep
+    every source timestamp and interpolate additional numeric columns.
     """
 
-    require_columns(track, ("track_id", "time_utc", *INTERPOLATED_COLUMNS), "interpolate_track")
+    columns = (*INTERPOLATED_COLUMNS, *extra_columns)
+    require_columns(track, ("track_id", "time_utc", *columns), "interpolate_track")
     if track.empty:
         raise ValueError("No track data")
     track = track.sort_values("time_utc", kind="stable").copy()
@@ -40,23 +44,35 @@ def interpolate_track(
     if spacing_factor is not None:
         if not np.isfinite(spacing_factor) or spacing_factor <= 0:
             raise ValueError("spacing_factor must be finite and positive")
-        return _interpolate_track_by_distance(track, spacing_factor)
+        result = _interpolate_track_by_distance(track, spacing_factor, columns)
+        if preserve_observations:
+            result = (
+                pd.concat([track, result], ignore_index=True)
+                .drop_duplicates("time_utc")
+                .sort_values("time_utc")
+                .reset_index(drop=True)
+            )
+            if "timestep" in result.columns:
+                result["timestep"] = np.arange(len(result), dtype=int)
+        return result
     if len(track) == 1:
         return track.reset_index(drop=True)
 
     source = track.set_index("time_utc")
     target_index = pd.date_range(source.index[0], source.index[-1], freq=frequency, tz="UTC")
+    if preserve_observations:
+        target_index = target_index.union(source.index)
     combined = source.reindex(source.index.union(target_index)).sort_index()
 
     # TODO: Consider Spherical linear interpolation (SLERP) for position and
     # Piecewise Cubic Hermite Interpolating Polynomial (PCHIP) for other vars
-    combined.loc[:, INTERPOLATED_COLUMNS] = combined.loc[:, INTERPOLATED_COLUMNS].interpolate(
+    combined.loc[:, columns] = combined.loc[:, columns].interpolate(
         method="linear", limit_area="inside"
     )
     result = combined.reindex(target_index)
-    metadata_columns = [column for column in result.columns if column not in INTERPOLATED_COLUMNS]
+    metadata_columns = [column for column in result.columns if column not in columns]
     result.loc[:, metadata_columns] = result.loc[:, metadata_columns].ffill().bfill()
-    if result.loc[:, INTERPOLATED_COLUMNS].isna().any().any():
+    if result.loc[:, columns].isna().any().any():
         raise ValueError("Track interpolation left missing wind or position values")
     result = result.reset_index(names="time_utc")
     if "timestep" in result.columns:
@@ -65,7 +81,7 @@ def interpolate_track(
 
 
 def _interpolate_track_by_distance(
-    track: pd.DataFrame, spacing_factor: float
+    track: pd.DataFrame, spacing_factor: float, columns: tuple[str, ...],
 ) -> pd.DataFrame:
     """
     Interpolate a track using an RMW-scaled eye-travel distance. With
@@ -126,7 +142,7 @@ def _interpolate_track_by_distance(
         left = track.iloc[segment]
         right = track.iloc[min(segment + 1, len(track) - 1)]
         row = left.copy()
-        for column in INTERPOLATED_COLUMNS:
+        for column in columns:
             if column in ("lat", "lon"):
                 continue
             row[column] = left[column] + fraction * (right[column] - left[column])

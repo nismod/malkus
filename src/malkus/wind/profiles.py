@@ -46,19 +46,14 @@ class WindProfile:
 
 
 @numba.njit(error_model="numpy")
-def _holland_1980(
-    r_m: np.ndarray,
-    *,
+def _holland_parameters(
     v_max_ms: float,
     r_max_m: float,
     min_pressure_pa: float,
     env_pressure_pa: float,
     lat_deg: float,
-) -> np.ndarray:
-    """Return gradient-level Holland (1980) winds from gradient-level vmax.
-
-    The shape parameter normalises the speed at ``r_max_m`` to ``v_max_ms``.
-    """
+) -> tuple[float, float, float, float]:
+    """Return density, Coriolis magnitude, pressure deficit and Holland B."""
 
     molar_mass_air = 0.02897
     gas_constant = 8.314
@@ -71,6 +66,24 @@ def _holland_1980(
         v_max_ms**2 * np.e * density
         + coriolis * v_max_ms * r_max_m * np.e * density
     ) / pressure_deficit
+    return density, coriolis, pressure_deficit, beta
+
+
+@numba.njit(error_model="numpy")
+def _holland_1980(
+    r_m: np.ndarray,
+    *,
+    v_max_ms: float,
+    r_max_m: float,
+    min_pressure_pa: float,
+    env_pressure_pa: float,
+    lat_deg: float,
+) -> np.ndarray:
+    """Return gradient-level Holland winds normalised to vmax at r_max_m."""
+
+    density, coriolis, pressure_deficit, beta = _holland_parameters(
+        v_max_ms, r_max_m, min_pressure_pa, env_pressure_pa, lat_deg,
+    )
     scaled_radius = (r_max_m / r_m) ** beta
     pressure_term = beta * pressure_deficit / density * scaled_radius * np.exp(-scaled_radius)
     half_coriolis_radius = coriolis * r_m / 2
