@@ -1,5 +1,11 @@
 # Gradient-height calibration
 
+Whilst we hope the physics represented within the wind modelling gives plausible surface winds, calibration against observed data provides an additional steer. For parametric tropical cyclone wind models we can declare a free parameter to use in calibrating against observations. For Holland 1980 with surface roughness downscaling, we choose to calibrate the gradient height (boundary layer thickness). Making the layer thicker has the modelled effect of reducing surface winds. This doesn't affect, for example, the profile's radial shape, so if this is structurally incorrect, it will remain so at any boundary layer thickness and calibration will not be able to simultaneously minimise errors for near-eye and outer winds.
+
+We vary the gradient height while calculating residuals between modelled and observed speeds for historic storms. We choose a height that minimises error across the stations and events within the calibration set.
+
+## Usage
+
 Run from the repository root after `pixi install`:
 
 ```bash
@@ -94,7 +100,6 @@ ties resolved by the earlier timestamp. The wind model evaluates the exact
 station coordinates with hourly temporal track interpolation. Its east/north
 components are interpolated to each actual report time before taking magnitude.
 Observations are never interpolated, and model values are not extrapolated.
-Interpolation using a failed, zero-filled model sample is unavailable.
 
 Station roughness is taken from the containing production-grid cell,
 defaulting to 0.05 degrees. Only roughness is gridded; calibration creates no
@@ -110,8 +115,8 @@ timestep iterator, profile, surface conversion and failure handling.
    positive and finite at every height. Require
    at least three remaining paired observations per event-station.
 3. Collapse each event-station to the arithmetic mean of hourly
-   \(\ln(m/o)\), with equal weight per retained hour. Also calculate
-   \(\ln[\max(m)/\max(o)]\) over exactly those same report times. The maxima
+   $\ln(m/o)$, with equal weight per retained hour. Also calculate
+   $\ln[\max(m)/\max(o)]$ over exactly those same report times. The maxima
    can occur at different times within the window.
 4. Fit an intercept plus crossed event and station random effects by REML
    using `statsmodels`. Estimate event, station and local variances
@@ -169,10 +174,8 @@ pixi run python scripts/plot_calibration.py data/out/calibration/lesser-antilles
 ```
 
 Plots use the specified calibration directory. `--case-dir` explicitly selects
-another case; `--output-dir` changes the plot destination. Standard figures
-are 9 × 6 inches. The station-event matrix expands with the number of stations
-and events, using small square cells. Figures are saved as PNG and PDF.
-Open `plots.html` for the gallery.
+another case; `--output-dir` changes the plot destination. Open `plots.html` for
+the gallery.
 
 | Prefix | Diagnostic |
 |---|---|
@@ -185,54 +188,19 @@ Open `plots.html` for the gallery.
 | `09` | Binned residual against modelled wind, with event-cluster bootstrap intervals |
 | `10` | Modelled versus observed event peaks over identical matched hours |
 
-The diagnostic height is the primary response's fitted height, when available.
-Otherwise it is the upper scan bound and is labelled explicitly as a boundary.
-
 Individual station-event figures are separate from the numbered diagnostics.
-Each is a 9 × 6-inch PNG with model and observations on the same axes,
-fixed to −30 to +30 hours from closest approach and 0–30 m/s.
-The configured calibration window is shaded. Model curves are replayed from
-the saved settings, including hours without observations; observations and
-response annotations use the calibration's matched hours. Titles identify the
-storm and airport.
-
+Each is a plot with model and observations on the same axes, fixed to −30 to +30
+hours from closest approach and 0–30 m/s.  The configured calibration window is
+shaded. Model curves are replayed from the saved settings, including hours
+without observations; observations and response annotations use the
+calibration's matched hours. Titles identify the storm and airport. The
+diagnostic height is the primary response's fitted height, when available.
+Otherwise it is the upper scan bound and is labelled explicitly as a boundary.
 Files live under `event_station_panels/`, with an HTML index and CSV manifest.
-The main gallery links to this index. Regeneration removes obsolete PNGs listed
-in the preceding manifest.
+The main gallery links to this index.
 
 By default, plotting regenerates all numbered diagnostics and individual
 station-event figures. Use `--plots 8` to regenerate only the residual matrix.
 Use `--station-events` alone for only the individual figures, or combine it
 with `--plots` to choose additional diagnostics. The gallery includes all
 figures present in the output directory. Plotting alone does not refit calibration.
-
-Plot 8 uses the primary response (`mean` or `peak`) at the diagnostic height.
-Stations are grouped alphabetically by country/territory, with labelled brackets
-and separators, and ordered north to south within each group. Country labels
-are saved with newly discovered stations; saved cases without them use regional
-ICAO mappings, including airport-specific French and Dutch territory entries.
-Stations are labelled with ICAO and airport names; duplicate ICAOs also show
-their station IDs. Events are ordered chronologically
-and labelled with storm name, year and event ID. Negative log ratios are purple
-(model underprediction), positive ratios are red (overprediction), and zero is
-white. The symmetric colour limits cover all residuals. Cells without a retained
-pair are grey and unannotated. Full-precision values are also saved in
-`08_residual_matrix.csv`. The gallery allows horizontal scrolling of this plot.
-
-Plot 5 varies one choice at a time: distance cutoffs of 100/250/500 km,
-window half-widths of 12/24/36 hours, minimum paired counts of 3/6/12, and
-arithmetic mean versus Huber location (threshold 0.25 in log-speed units).
-The saved baseline value is also included for each selection parameter.
-The Huber check is an optional robust aggregation; it does not prioritise
-higher wind speeds. REML remains Gaussian. Results and sample counts are
-saved in `stability.csv`; cases live under `sensitivity/`.
-Boundary triangles and failure crosses are distinct from fitted heights.
-
-Random-effect intervals include intercept estimation with variance components
-held fixed. Plot 9 averages within each pair/bin before averaging pairs and
-uses 500 whole-event bootstrap draws with a fixed seed. These intervals are
-conditional on the observed stations. Numeric diagnostics are also saved in
-`random_effects.csv` and `residual_wind_bins.csv`.
-
-Cross-validation, bootstrap uncertainty for the fitted height and stochastic
-corrections to synthetic storms remain deferred.

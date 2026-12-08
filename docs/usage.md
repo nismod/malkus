@@ -111,27 +111,6 @@ wind_maps = return_period_maps(
 wind_maps.write_geotiffs(output_dir / "wind-geotiffs")
 ```
 
-### Run the historical IBTrACS workflow
-
-The shell runner generates wind timesteps, footprints, maps, and plots. It
-defaults to the global IBTrACS catalogue, hourly interpolation, a 0.05° grid,
-and return periods of 5, 10, and 20 years.
-
-```bash
-scripts/run_historic.sh \
-  --name lesser-antilles \
-  --bbox -65 10 -58 20 \
-  --max-cpus 4
-```
-
-Outputs go under `data/out/historic/`, with interpolation frequency in the
-filenames. Use `--tracks` for a regional catalogue and `--interp-temp-freq` to
-change the sampling frequency. The wind runners expose `--input-wind-level`,
-`--surf-to-grad`, and `--gradient-height-m`. The bulk runner also reads
-`INPUT_WIND_LEVEL`, `SURF_TO_GRAD`, and `GRADIENT_HEIGHT_M`. [Historical runner](../scripts/run_historic.sh) · [Bulk runner](../scripts/run_all_tracksets.sh)
-
-![Lesser Antilles wind return-period map convergence](static/lesser-antilles.gif)
-
 ## Create pressure return-period maps
 
 `compute_pressures` calculates the minimum sea-level pressure for each cyclone

@@ -572,7 +572,7 @@ The implemented local bearing is **from the evaluation point toward the eye**:
 
 ```math
 \vartheta=
-\operatorname{atan2}\left(
+\mathrm{atan2}\left(
 \sin\Delta\lambda\cos\phi_c,\;
 \cos\phi\sin\phi_c-\sin\phi\cos\phi_c\cos\Delta\lambda
 \right).
