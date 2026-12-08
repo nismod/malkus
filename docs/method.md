@@ -14,7 +14,7 @@ interpolated timestep, the eye position, maximum wind speed, radius to maximum
 winds and pressure determine a wind field at the evaluation locations. The
 wind-speed calculation can be summarised as:
 
-$$
+```math
 \begin{aligned}
 V_{\max,\mathrm{input}}
 &\longrightarrow V_{\max,s}
@@ -25,7 +25,7 @@ V_{\max,\mathrm{input}}
 \longrightarrow (u_s,v_s)
 \longrightarrow W_s
 \end{aligned}
-$$
+```
 
 Here $\mathbf{x}$ is an evaluation location, $t$ is time and $r$ is the distance
 from $\mathbf{x}$ to the current storm eye. Time and location arguments are
@@ -83,14 +83,14 @@ The stages to compute the surface winds are as follows:
 With the surface winds (for many events), we compute event footprints, annual
 maxima and then return period maps:
 
-$$
+```math
 \begin{aligned}
 W_s
 \longrightarrow F_e(\mathbf{x})
 \longrightarrow M_y(\mathbf{x})
 \longrightarrow W_T(\mathbf{x})
 \end{aligned}
-$$
+```
 
 - **Reduce the timestep winds to an event footprint.**
    Form the instantaneous surface speed $W_s(\mathbf{x},t)=\sqrt{u_s^2+v_s^2}$
@@ -145,11 +145,11 @@ timestamps and regularly spaced target timestamps are combined, and latitude,
 longitude, central pressure, maximum wind speed and radius are interpolated with
 pandas `method="linear"`. For a scalar $X$, the implemented interpolation is
 
-$$
+```math
 X_j=(1-\eta_j)X_a+\eta_jX_b,
 \qquad
 \eta_j=\frac{j-a}{b-a},
-$$
+```
 
 where $a,j,b$ are row positions in the combined timestamp index. Thus the
 weights are based on row position; they equal elapsed-time weights when that
@@ -163,9 +163,9 @@ it takes precedence over temporal frequency. Along-track distances and
 intermediate eye positions use WGS84 ellipsoidal geodesics. The target spacing is
 approximately
 
-$$
+```math
 \Delta \ell \simeq \kappa_R R_m,
-$$
+```
 
 where $\kappa_R>0$ is the spacing factor and the local radius varies along the
 track. The shell runners default to $\kappa_R=0.3$. Meteorological variables and
@@ -182,9 +182,9 @@ For consecutive interpolated eye positions, let $d_k$ and $\psi_k$ be the
 WGS84 geodesic distance and initial forward heading. Headings are clockwise from
 north. Translation speed is
 
-$$
+```math
 C_k=\frac{d_k}{t_{k+1}-t_k}.
-$$
+```
 
 The last observation repeats the preceding segment's speed and heading. A
 single-observation event is treated as stationary, with zero heading and speed.
@@ -198,7 +198,7 @@ storm-motion relationship discussed by
 [Lin and Chavas (2012)](https://agupubs.onlinelibrary.wiley.com/doi/full/10.1029/2011JD017126).
 The code uses a fixed speed fraction and rotation angle:
 
-$$
+```math
 \alpha_a=0.56,
 \qquad
 \delta_a=19.2^\circ,
@@ -208,19 +208,19 @@ h=
 +1,&\phi_c\geq0,\\
 -1,&\phi_c<0.
 \end{cases}
-$$
+```
 
 For storm heading $\psi$, define the surface-background heading and magnitude
 
-$$
+```math
 \psi_a=\psi-h\delta_a,
 \qquad
 A=\alpha_a C.
-$$
+```
 
 The untapered eastward and northward components are
 
-$$
+```math
 \mathbf{a}_s=
 \begin{pmatrix}
 a_u\\a_v
@@ -231,7 +231,7 @@ A
 \sin\psi_a\\
 \cos\psi_a
 \end{pmatrix}.
-$$
+```
 
 Thus the background is slower than the eye motion and is rotated counterclockwise
 in the Northern Hemisphere, with the sign reversed in the Southern Hemisphere.
@@ -240,47 +240,46 @@ See [advection.py](../src/malkus/wind/advection.py).
 
 ### 3.2 Level conversion and removal of background magnitude
 
-Define the configurable surface-to-gradient multiplier
+Define the configurable surface-to-gradient multiplier `surf_to_grad` by
 
-$$
+```math
 s_{\mathrm{sg}}
 \equiv
-\frac{V_g}{V_s}
-=\texttt{surf\_to\_grad},
+\frac{V_g}{V_s},
 \qquad
 s_{\mathrm{sg}}\geq1,
 \qquad
 s_{\mathrm{sg,default}}=\frac{1}{0.85}\simeq1.17647.
-$$
+```
 
 The effective gradient-level background is
 
-$$
+```math
 \mathbf{a}_g=s_{\mathrm{sg}}\mathbf{a}_s.
-$$
+```
 
 This speed conversion retains the Lin–Chavas direction. It is a reference-level
 approximation, rather than a resolved calculation of vertical wind turning.
 
 Input maximum speeds are first expressed at the surface:
 
-$$
+```math
 V_{\max,s}=
 \begin{cases}
 V_{\max,\mathrm{input}},&\text{surface input},\\
 V_{\max,\mathrm{input}}/s_{\mathrm{sg}},&\text{gradient input}.
 \end{cases}
-$$
+```
 
 The surface rotational maximum parameter is then
 
-$$
+```math
 V_{\mathrm{rot},s}=
 \begin{cases}
 V_{\max,s}-A,&\text{earth-relative input},\\
 V_{\max,s},&\text{eye-relative input}.
 \end{cases}
-$$
+```
 
 This subtraction uses the **untapered scalar magnitude** $A$. It is an
 approximation for separating the vortex and background from a supplied maximum;
@@ -288,23 +287,23 @@ it is not a vector inversion of an observed wind field.
 
 The profile receives the rotational maximum-wind parameter
 
-$$
+```math
 V_{\mathrm{rot},\mathrm{nat}}=
 \begin{cases}
 s_{\mathrm{sg}}V_{\mathrm{rot},s},&\text{gradient-native profile},\\
 V_{\mathrm{rot},s},&\text{surface-native profile}.
 \end{cases}
-$$
+```
 
 For example, a surface, earth-relative maximum of $50\ \mathrm{m\,s^{-1}}$
 and translation speed of $5\ \mathrm{m\,s^{-1}}$ give
 
-$$
+```math
 A=2.8\ \mathrm{m\,s^{-1}},
 \qquad
 V_{\mathrm{rot},\mathrm{nat}}=\frac{1}{0.85}(50-2.8)
 \simeq55.53\ \mathrm{m\,s^{-1}}
-$$
+```
 
 for Holland (1980). When $V_{\mathrm{rot},s}\leq0$, profile evaluation is skipped
 and rotational winds are set to zero. The background follows the same native-level
@@ -323,25 +322,25 @@ The physical starting point of
 [Holland (1980)](https://journals.ametsoc.org/abstract/journals/mwre/108/8/1520-0493_1980_108_1212_aamotw_2_0_co_2.xml)
 is an axisymmetric pressure distribution and gradient-wind balance. Write
 
-$$
+```math
 \Delta p=p_e-p_c>0,
 \qquad
 Q(r)=\left(\frac{R_m}{r}\right)^B,
 \qquad
 p(r)=p_c+\Delta p\,\exp[-Q(r)].
-$$
+```
 
 The pressure distribution explains the wind formula; the current wind pipeline
 does not save a radial pressure field. For a positive cyclonic speed and Coriolis
 magnitude $f$, gradient-wind balance gives
 
-$$
+```math
 \frac{V^2}{r}+fV=\frac{1}{\rho}\frac{\mathrm{d}p}{\mathrm{d}r}.
-$$
+```
 
 Solving for the cyclonic wind speed and clipping negative values to zero gives
 
-$$
+```math
 G_g(r)=
 \max\left[
 0,\;
@@ -352,14 +351,14 @@ G_g(r)=
 -\frac{fr}{2}
 \right],
 \qquad r>0.
-$$
+```
 
 ### 4.2 Constants and normalisation
 
 [profiles.py](../src/malkus/wind/profiles.py) uses a single density per timestep,
 estimated from the central pressure with a fixed temperature:
 
-$$
+```math
 \rho=\frac{p_c M_{\mathrm{air}}}{R_uT_a},
 \qquad
 M_{\mathrm{air}}=0.02897\ \mathrm{kg\,mol^{-1}},
@@ -367,23 +366,23 @@ M_{\mathrm{air}}=0.02897\ \mathrm{kg\,mol^{-1}},
 R_u=8.314\ \mathrm{J\,mol^{-1}\,K^{-1}},
 \qquad
 T_a=293.0\ \mathrm{K}.
-$$
+```
 
 The implemented Coriolis magnitude and shape parameter are
 
-$$
+```math
 \Omega=\frac{2\pi}{86400\ \mathrm{s}},
 \qquad
 f=\left|2\Omega\sin\phi_c\right|,
 \qquad
 B=\frac{e\rho\left(V_{\mathrm{rot},\mathrm{nat}}^2+fV_{\mathrm{rot},\mathrm{nat}}R_m\right)}{\Delta p}.
-$$
+```
 
 Substituting this shape parameter into the wind equation gives the profile
 directly in terms of the prescribed gradient-level rotational parameter
 $V_{\mathrm{rot},\mathrm{nat}}$:
 
-$$
+```math
 G_g(r)=
 \max\left[
 0,\;
@@ -396,20 +395,20 @@ G_g(r)=
 -\frac{fr}{2}
 \right],
 \qquad r>0.
-$$
+```
 
 Pressure deficit and air density enter this form through $B$.
 
 At $r=R_m$, $Q=1$, so this choice of $B$ gives
 
-$$
+```math
 \frac{B\Delta p}{e\rho}=V_{\mathrm{rot},\mathrm{nat}}^2+fV_{\mathrm{rot},\mathrm{nat}}R_m,
 \qquad
 G_g(R_m)=
 \sqrt{V_{\mathrm{rot},\mathrm{nat}}^2+fV_{\mathrm{rot},\mathrm{nat}}R_m+\left(\frac{fR_m}{2}\right)^2}
 -\frac{fR_m}{2}
 =V_{\mathrm{rot},\mathrm{nat}}.
-$$
+```
 
 The normalisation therefore sets the gradient wind speed at the supplied
 $R_m$ to $V_{\mathrm{rot},\mathrm{nat}}$ at every latitude. When $f=0$,
@@ -452,12 +451,12 @@ roughness lengths $z_{0,j}$. The mapping is supplied as a CSV, rather than fitte
 by the wind model. Roughness values are then averaged onto the target grid with
 raster-overlap weights:
 
-$$
+```math
 \overline{z_0}(\mathbf{x})
 =
 \frac{\sum_j w_j(\mathbf{x})z_{0,j}}
      {\sum_j w_j(\mathbf{x})}.
-$$
+```
 
 The weights represent valid contributing raster coverage. Raster nodata values
 are excluded, unknown land-cover classes are rejected, and every output cell
@@ -472,7 +471,7 @@ class-specific scale factors.
 
 For surface height $z_s$ and gradient-reference height $z_g$, define
 
-$$
+```math
 z_\ast=\sqrt{z_sz_g},
 \qquad
 \gamma(\mathbf{x})
@@ -480,28 +479,28 @@ z_\ast=\sqrt{z_sz_g},
 \left[
 \ln\left(\frac{z_\ast}{\overline{z_0}(\mathbf{x})}\right)
 \right]^{-1}.
-$$
+```
 
 The gradient-to-surface factor implemented by `power_law_scale_factors` is
 
-$$
+```math
 D_{\mathrm{rough}}(\mathbf{x})
 =
 \left(\frac{z_s}{z_g}\right)^{\gamma(\mathbf{x})}.
-$$
+```
 
 This is the power-law approximation used by
 [roughness.py](../src/malkus/wind/downscale/roughness.py), whose docstring
 attributes it to Wieringa. Its exponent can be interpreted as the logarithmic
 slope of a neutral log profile, evaluated at the geometric-mean height:
 
-$$
+```math
 U(z)\propto\ln(z/z_0)
 \quad\Longrightarrow\quad
 \frac{\mathrm{d}\ln U}{\mathrm{d}\ln z}
 =
 \frac{1}{\ln(z/z_0)}.
-$$
+```
 
 That interpretation is a mathematical explanation of the implemented
 approximation. The code does not solve a full two-layer roughness-adjustment
@@ -529,7 +528,7 @@ of these physical ordering conditions.
 The surface factor multiplies the total vector after rotational and background
 winds have been expressed at the profile's native level:
 
-$$
+```math
 D(\mathbf{x})=
 \begin{cases}
 D_{\mathrm{rough}}(\mathbf{x}),&
@@ -538,7 +537,7 @@ D_{\mathrm{rough}}(\mathbf{x}),&
 \text{gradient profile without explicit downscaling},\\
 1,&\text{surface-native profile}.
 \end{cases}
-$$
+```
 
 Custom grid-aligned downscalers can supply $D$ instead of `SurfaceRoughness`.
 Explicit downscaling replaces the uniform $1/s_{\mathrm{sg}}$ fallback; the two
@@ -551,37 +550,37 @@ gradient-to-surface downscaler.
 
 Grid-point winds use a spherical Earth of radius
 
-$$
+```math
 R_E=6\,371\,000\ \mathrm{m}.
-$$
+```
 
 This differs from the WGS84 ellipsoid used to derive track motion. Let
 $(\lambda,\phi)$ be a grid point and define
 $\Delta\lambda=\lambda_c-\lambda$, $\Delta\phi=\phi_c-\phi$. The spherical
 distance is
 
-$$
+```math
 a=
 \sin^2\left(\frac{\Delta\phi}{2}\right)
 +\cos\phi\cos\phi_c
  \sin^2\left(\frac{\Delta\lambda}{2}\right),
 \qquad
 r=2R_E\arcsin\sqrt{a}.
-$$
+```
 
 The implemented local bearing is **from the evaluation point toward the eye**:
 
-$$
+```math
 \vartheta=
 \operatorname{atan2}\left(
 \sin\Delta\lambda\cos\phi_c,\;
 \cos\phi\sin\phi_c-\sin\phi\cos\phi_c\cos\Delta\lambda
 \right).
-$$
+```
 
 With
 
-$$
+```math
 \theta=\vartheta+h\frac{\pi}{2},
 \qquad
 \widehat{\mathbf{t}}=
@@ -589,7 +588,7 @@ $$
 \sin\theta\\
 \cos\theta
 \end{pmatrix},
-$$
+```
 
 the vortex circulation is cyclonic in each hemisphere. It is purely tangential:
 the model adds no boundary-layer radial inflow angle. The background rotation
@@ -601,7 +600,7 @@ Only the background vector is smoothly tapered with radius. For
 $r_{\mathrm{km}}=r/(1000\ \mathrm{m})$,
 [decay.py](../src/malkus/wind/decay.py) evaluates
 
-$$
+```math
 d(r)
 =
 \frac12\left[
@@ -609,7 +608,7 @@ d(r)
 0.004\left(500-r_{\mathrm{km}}\right)
 \right\}
 \right].
-$$
+```
 
 The midpoint is 500 km and the slope parameter is $0.004\ \mathrm{km^{-1}}$.
 In particular, $d(0)\simeq0.982$, $d(500\ \mathrm{km})=0.5$, and
@@ -626,12 +625,12 @@ this grid-generator cutoff.
 
 The background vector at the profile's native level is
 
-$$
+```math
 \mathbf{a}_{\mathrm{nat}}(t)=\begin{cases}
 s_{\mathrm{sg}}\mathbf{a}_s(t),&\text{gradient-native profile},\\
 \mathbf{a}_s(t),&\text{surface-native profile}.
 \end{cases}
-$$
+```
 
 For Holland (1980), $\mathbf{a}_{\mathrm{nat}}=\mathbf{a}_g$.
 Its eastward and northward components are written $a_{\mathrm{nat},u}$ and
@@ -639,7 +638,7 @@ $a_{\mathrm{nat},v}$ below.
 
 The final saved surface vector at each timestep is
 
-$$
+```math
 \boxed{
 \mathbf{U}_s(\mathbf{x},t)
 =
@@ -651,30 +650,30 @@ G(r,t)\widehat{\mathbf{t}}(\mathbf{x},t)
 d(r)\mathbf{a}_{\mathrm{nat}}(t)
 \right].
 }
-$$
+```
 
 Equivalently,
 
-$$
+```math
 u_s=D\left[G\sin\theta+d(r)a_{\mathrm{nat},u}\right],
 \qquad
 v_s=D\left[G\cos\theta+d(r)a_{\mathrm{nat},v}\right]
-$$
+```
 
 within the evaluation radius, with zero components outside it. The surface
 speed is
 
-$$
+```math
 W_s(\mathbf{x},t)=\sqrt{u_s^2+v_s^2}.
-$$
+```
 
 For Holland (1980), this gives
 
-$$
+```math
 \mathbf{U}_s
 =\mathbf{1}_{\{r\leq R_{\mathrm{eval}}\}}D
 \left[G_g\widehat{\mathbf{t}}+s_{\mathrm{sg}}d\mathbf{a}_s\right].
-$$
+```
 
 Thus the local roughness factor acts on both the vortex and background flow.
 With the uniform factor $D=1/s_{\mathrm{sg}}$, the background contribution is
@@ -712,7 +711,7 @@ and downscaling factors. Completed vectors can supply missing footprints through
 
 For event $e$, the running maximum is
 
-$$
+```math
 \boxed{
 F_e(\mathbf{x})
 =
@@ -722,7 +721,7 @@ u_s(\mathbf{x},t_k)^2+
 v_s(\mathbf{x},t_k)^2
 }.
 }
-$$
+```
 
 The magnitude is formed at each timestep before taking the maximum. Maxima of
 the individual vector components generally occur at different times and cannot
@@ -735,36 +734,36 @@ weights for this maximum, although peak estimates depend on sampling resolution.
 
 At each cell, events are grouped using their supplied catalogue `year`:
 
-$$
+```math
 M_y(\mathbf{x})=\max_{e:\,\mathrm{year}(e)=y}F_e(\mathbf{x}).
-$$
+```
 
 Let $N$ be the number of distinct years represented by the supplied events.
 Sort annual maxima into descending order,
 
-$$
+```math
 M_{[1]}(\mathbf{x})\geq\cdots\geq M_{[N]}(\mathbf{x}).
-$$
+```
 
 The implemented plotting position is
 
-$$
+```math
 T_j=\frac{N+1}{j},
 \qquad j=1,\ldots,N.
-$$
+```
 
 For a requested $T$ between adjacent empirical return periods
 $T_{j+1}\leq T\leq T_j$, the map value is linearly interpolated **in return
 period**, rather than in log return period or exceedance probability:
 
-$$
+```math
 W_T
 =
 M_{[j+1]}
 +
 \frac{T-T_{j+1}}{T_j-T_{j+1}}
 \left(M_{[j]}-M_{[j+1]}\right).
-$$
+```
 
 Requests outside the empirical interval use the nearest endpoint value.
 In particular, return periods above $N+1$ years return the largest annual
@@ -781,22 +780,22 @@ See [rp_map.py](../src/malkus/hazard/rp_map.py).
 Compatible return-period maps can be pooled with non-negative weights $w_m$.
 At a given location and return period the reported mean is
 
-$$
+```math
 \overline{W}_T(\mathbf{x})
 =
 \frac{\sum_m w_m W_{T,m}(\mathbf{x})}{\sum_m w_m}.
-$$
+```
 
 Missing member values are excluded and weights are renormalized over available
 values at that cell. The reported interquartile range is
 
-$$
+```math
 \mathrm{IQR}_T(\mathbf{x})
 =
 Q_{0.75,w}\{W_{T,m}(\mathbf{x})\}
 -
 Q_{0.25,w}\{W_{T,m}(\mathbf{x})\},
-$$
+```
 
 using xarray's weighted-quantile estimator. Default weights are equal across
 input maps. Members must share the grid, return periods and declared wind level.
