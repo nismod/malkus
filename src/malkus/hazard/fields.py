@@ -20,7 +20,7 @@ import zarr
 
 from malkus.hazard.grid.grid import PointCloud, RegularGrid
 from malkus.tracks.trackset import TrackSet
-from malkus.wind.env_pressure import ENV_PRESSURE
+from malkus.wind.env_pressure import environmental_pressure_hpa
 from malkus.wind.evaluate import evaluate_at_points
 from malkus.wind.interpolate import derive_track_motion, interpolate_track
 from malkus.wind.levels import DEFAULT_SURF_TO_GRAD, WindLevel, validate_surf_to_grad
@@ -29,12 +29,13 @@ from malkus.wind.profiles import WindProfile, holland_1980
 from .footprint import (
     WIND_VARIABLE,
     WindFootprintSet,
+    _check_worker_counts,
     _event_metadata,
     _footprint_dataset,
+    _grid_from_dataset,
     _maximum_wind,
-    _set_provenance,
+    _prepare_output,
     _unicode_array,
-    _validate_grid,
     _write_coordinate,
 )
 
@@ -85,11 +86,7 @@ class WindFieldSet:
 
     @cached_property
     def grid(self) -> RegularGrid:
-        data = self.data
-        return RegularGrid(
-            data["lat"].values, data["lon"].values,
-            float(data.attrs["grid_resolution_deg"]),
-        )
+        return _grid_from_dataset(self.data)
 
     @cached_property
     def _event_indices(self) -> dict[str, int]:
@@ -190,9 +187,7 @@ def compute_winds(
     regenerated. Completed timesteps can supply missing footprints.
     """
 
-    for name, value in (("n_workers", n_workers), ("batch_size", batch_size)):
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise ValueError(f"{name} must be a positive integer")
+    _check_worker_counts(n_workers, batch_size)
     validate_surf_to_grad(surf_to_grad)
     if not np.isfinite(evaluation_radius_m) or evaluation_radius_m <= 0:
         raise ValueError("evaluation_radius_m must be finite and positive")
@@ -241,10 +236,10 @@ def compute_winds(
 
     event_ids, years = _event_metadata(trackset)
     footprint_root, footprint_indices, footprint_done = _prepare_output(
-        output, trackset, grid, provenance, resume,
+        output, grid, event_ids, years, provenance, resume,
     )
     timestep_root, timestep_indices, timestep_done = _prepare_output(
-        timestep_output, trackset, grid, provenance, resume,
+        timestep_output, grid, event_ids, years, provenance, resume,
     )
     worker = partial(
         _compute_event, grid=grid, factors=factors, attrs=provenance,
@@ -284,35 +279,6 @@ def compute_winds(
         return output
     array = np.stack(maxima) if maxima else np.empty((0, *grid.shape), dtype=np.float32)
     return WindFootprintSet(dataset=_footprint_dataset(array, event_ids, years, grid, attrs=provenance))
-
-
-def _prepare_output(
-    output: WindFootprintSet | WindFieldSet | None,
-    trackset: TrackSet,
-    grid: RegularGrid,
-    provenance: dict[str, Any],
-    resume: bool,
-) -> tuple[zarr.Group | None, dict[str, int], set[str]]:
-    """Check a destination's grid, requested events, completion and settings."""
-
-    if output is None:
-        return None, {}, set()
-    _validate_grid(output.grid, grid)
-    data = output.data
-    indices = {event_id: index for index, event_id in enumerate(output.event_ids)}
-    requested, years = _event_metadata(trackset)
-    complete = np.asarray(data["computed"].values, dtype=bool)
-    for event_id, year in zip(requested, years):
-        if event_id not in indices:
-            raise ValueError(f"Output store has no events matching {event_id!r}")
-        if data["year"].values[indices[event_id]] != year:
-            raise ValueError(f"Output store year does not match event {event_id!r}")
-    completed = {event_id for event_id in requested if complete[indices[event_id]]}
-    if completed and not resume:
-        raise ValueError("Wind outputs already exist for requested events")
-    root = zarr.open_group(output.path, mode="r+")
-    _set_provenance(root, provenance)
-    return root, indices, completed
 
 
 def _compute_event(
@@ -372,16 +338,16 @@ def _iter_surface_vectors(
         try:
             indices = points.indices_within_radius(observation.lat, observation.lon, evaluation_radius_m)
             if len(indices):
-                env_pressure = getattr(observation, "environmental_pressure_hpa", np.nan)
-                if pd.isna(env_pressure):
-                    env_pressure = ENV_PRESSURE[observation.basin_id]
+                env_pressure = environmental_pressure_hpa(
+                    observation.basin_id, getattr(observation, "environmental_pressure_hpa", np.nan),
+                )
                 u[indices], v[indices] = evaluator(
                     points.lons[indices], points.lats[indices],
                     eye_lon=observation.lon, eye_lat=observation.lat,
                     max_wind_speed_ms=observation.max_wind_speed_ms,
                     radius_to_max_winds_m=observation.radius_to_max_winds_km * 1_000,
                     min_pressure_pa=observation.min_pressure_hpa * 100,
-                    env_pressure_pa=float(env_pressure) * 100,
+                    env_pressure_pa=env_pressure * 100,
                     track_heading_deg=observation.translation_heading_deg,
                     translation_speed_ms=observation.translation_speed_ms,
                     surface_scale_factors=None if factors is None else factors.ravel()[indices],

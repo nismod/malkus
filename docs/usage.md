@@ -1,0 +1,218 @@
+# Usage
+
+Run the shell commands from the repository root after `pixi install`. If you
+want to follow the Python examples in order, run them in the same session using
+`pixi run python`. Choose fresh output-store paths for a new run. [Installation](../README.md#installation)
+
+## Load historical IBTrACS tracks and define a grid
+
+`TrackSet.read_parquet` reads Parquet or GeoParquet catalogues. The canonical
+track data include event IDs, UTC timestamps, years, basins, locations, maximum
+wind speeds, radii to maximum winds, and central pressures. Set `source` to
+match the input catalogue. `TrackSource.IBTRACS` uses earth-relative winds and
+sets `is_synthetic=False`. The grid bounds are west, south, east, and north in
+degrees. [Track catalogue details](implementation.md#trackset)
+
+```python
+from pathlib import Path
+
+from malkus import RegularGrid, TrackSet, TrackSource
+
+bounds = (-65, 10, -58, 20)
+grid = RegularGrid.from_bbox(bounds, resolution=0.05)
+tracks = TrackSet.read_parquet(
+    "data/in/tracks/global/"
+    "source-ibtracs_epoch-2020_scenario-none_gcm-none/tracks.geoparquet",
+    source=TrackSource.IBTRACS,
+    bbox=bounds,
+    search_radius_deg=3.0,
+)
+output_dir = Path("data/out/usage/lesser-antilles")
+output_dir.mkdir(parents=True, exist_ok=True)
+```
+
+## Create time-varying wind fields
+
+Pass an initialized `WindFieldSet` as `timestep_output` to save surface wind
+vectors. This example uses hourly track interpolation and GlobCover land-cover
+data for surface roughness.
+
+```python
+from malkus import SurfaceRoughness, WindFieldSet, compute_winds, initialize_wind_fields
+
+roughness = SurfaceRoughness(
+    land_cover_path="data/in/land_cover/glob_cover_2009/GLOBCOVER_L4_200901_200912_V2.3.tif",
+    mapping_path="data/in/land_cover/land_cover_to_surface_roughness.csv",
+)
+wind_timesteps = initialize_wind_fields(output_dir / "wind-timesteps.zarr", tracks, grid)
+wind_footprints = compute_winds(
+    tracks,
+    grid,
+    interpolation_frequency="1h",
+    downscaling=roughness,
+    timestep_output=wind_timesteps,
+)
+```
+
+The store contains eastward `u_east_ms` and northward `v_north_ms` surface winds
+in m/s on `(time, lat, lon)`, with a separate UTC time axis for each event.
+Open the store and select a track ID to inspect one event.
+
+```python
+wind_timesteps = WindFieldSet.open(output_dir / "wind-timesteps.zarr")
+event = wind_timesteps.get_event(wind_timesteps.event_ids[0])
+```
+
+To resume an existing store, pass it back as `timestep_output` with `resume=True`
+and the same settings. Use `interpolation_spacing_factor` to sample adaptively
+by a multiple of the local radius to maximum winds. For the gradient-level
+profile, `surf_to_grad` converts both the rotational maximum and the reference
+background wind to gradient level. `SurfaceRoughness` then scales the combined
+vector to the surface. [Wind model and downscaling](method.md)
+
+## Create wind footprints
+
+A wind footprint contains the maximum instantaneous surface speed at each grid
+cell for one cyclone. `compute_winds` calculates the maximum of
+`hypot(u_east_ms, v_north_ms)` over time and returns a `WindFootprintSet`. Pass an
+initialized `WindFootprintSet` as `output` to save footprints during the wind
+calculation. For a footprint-only run, supply `output` as the sole destination.
+
+To derive and save footprints from a complete timestep store, use
+`compute_footprints`.
+
+```python
+from malkus import compute_footprints, initialize_wind_footprints
+
+footprint_store = initialize_wind_footprints(output_dir / "wind-footprints.zarr", tracks, grid)
+wind_footprints = compute_footprints(wind_timesteps, output=footprint_store)
+```
+
+Reopen saved footprints with `WindFootprintSet.open(path)`. In the map CLI,
+`--wind-fields` names the footprint store and `--wind-timesteps` saves the
+vectors to a separate store. [Map CLI](../scripts/trackset_to_rp_maps.py)
+
+## Create wind return-period maps
+
+`return_period_maps` takes complete wind footprints, calculates one annual
+maximum per represented year and grid cell, and ranks the maxima to estimate
+wind-speed exceedance levels. Requested periods beyond the empirical range use
+the nearest endpoint. The example saves a Zarr map set and one GeoTIFF per
+return period, with wind speeds in m/s.
+
+```python
+from malkus import return_period_maps
+
+wind_maps = return_period_maps(
+    wind_footprints,
+    [5, 10, 20],
+    output=output_dir / "wind-return-periods.zarr",
+)
+wind_maps.write_geotiffs(output_dir / "wind-geotiffs")
+```
+
+### Run the historical IBTrACS workflow
+
+The shell runner generates wind timesteps, footprints, maps, and plots. It
+defaults to the global IBTrACS catalogue, hourly interpolation, a 0.05° grid,
+and return periods of 5, 10, and 20 years.
+
+```bash
+scripts/run_historic.sh \
+  --name lesser-antilles \
+  --bbox -65 10 -58 20 \
+  --max-cpus 4
+```
+
+Outputs go under `data/out/historic/`, with interpolation frequency in the
+filenames. Use `--tracks` for a regional catalogue and `--interp-temp-freq` to
+change the sampling frequency. The wind runners expose `--input-wind-level`,
+`--surf-to-grad`, and `--gradient-height-m`. The bulk runner also reads
+`INPUT_WIND_LEVEL`, `SURF_TO_GRAD`, and `GRADIENT_HEIGHT_M`. [Historical runner](../scripts/run_historic.sh) · [Bulk runner](../scripts/run_all_tracksets.sh)
+
+![Lesser Antilles wind return-period map convergence](static/lesser-antilles.gif)
+
+## Create pressure return-period maps
+
+`compute_pressures` calculates the minimum sea-level pressure for each cyclone
+and grid cell. The Holland profile uses the track's environmental pressure where
+available and the observation's basin default otherwise. It evaluates the full
+output grid for each selected cyclone. Footprints and maps, including GeoTIFFs,
+are written in millibars (`mbar`).
+
+Pressure return periods use the full catalogue year range. Each annual minimum
+includes a fixed regional environmental pressure. Set it with `background_basin`
+or supply an override in Pa with `background_pressure_pa`. The maps describe
+tropical-cyclone-associated pressure minima and use the nearest empirical level
+for requested periods outside the empirical range.
+
+```python
+from malkus import compute_pressures, initialize_pressure_footprints
+
+pressure_footprints = compute_pressures(
+    tracks,
+    grid,
+    output=initialize_pressure_footprints(output_dir / "pressure-footprints.zarr", tracks, grid),
+)
+pressure_maps = return_period_maps(
+    pressure_footprints,
+    [5, 10, 20],
+    background_basin="NA",
+    output=output_dir / "pressure-return-periods.zarr",
+)
+pressure_maps.write_geotiffs(output_dir / "pressure-geotiffs")
+```
+
+To resume pressure footprints, open the store with `PressureFootprintSet.open`
+and pass it as `output` to `compute_pressures` with `resume=True`.
+`TrackSet.read_parquet` takes the inclusive year bounds from the original input
+before applying the geographic filter. For an already-filtered file, pass the
+original catalogue bounds with `year_bounds=(first, last)`.
+
+The CLI can run the same workflow using the full IBTrACS catalogue and a 3°
+track search buffer.
+
+```bash
+tracks=data/in/tracks/global/source-ibtracs_epoch-2020_scenario-none_gcm-none/tracks.geoparquet
+output_dir=data/out/usage/lesser-antilles-pressure-cli
+
+pixi run python scripts/trackset_to_rp_maps.py "$tracks" \
+  --quantity pressure \
+  --source ibtracs --epoch 2020 --scenario none --gcm none \
+  --bbox -65 10 -58 20 --search-radius-deg 3 \
+  --grid-resolution-deg 0.05 --pressure-basin NA \
+  --return-periods 5 10 20 \
+  --pressure-footprints "$output_dir/footprints.zarr" \
+  --rp-maps "$output_dir/return-periods.zarr" \
+  --rp-geotiffs "$output_dir/geotiffs"
+```
+
+For prefiltered tracks, use `--regional-tracks --year-bounds FIRST LAST` in place
+of `--search-radius-deg`. Use `--pressure-background-pa` to supply an explicit
+background. To pool pressure maps, pass `--quantity pressure` to the pooling
+script. [Pooling CLI](../scripts/pool_rp_maps.py)
+
+## Calibrate wind gradient height
+
+The calibration uses hourly model winds from regional IBTrACS tracks and NOAA
+ISD airport observations. The defaults select Lesser Antilles storm passages
+and write results to `data/out/calibration/lesser-antilles/`.
+
+```bash
+pixi run python scripts/calibrate.py
+```
+
+Set the sample selection with `--max-distance-km`, `--window-hours`,
+`--minimum-observations`, and `--observation-floor-ms`. The fit gives each
+paired hour equal weight and reports both hourly mean log bias and bias in
+matched event peaks. Use `--response peak` to make the peak estimate primary.
+Pass a chosen fitted height to a wind run with `--gradient-height-m` or
+`SurfaceRoughness(gradient_height_m=...)`. [Calibration settings and output tables](calibration.md)
+
+Generate the diagnostic plots and selection-sensitivity checks from the saved
+calibration directory.
+
+```bash
+pixi run python scripts/plot_calibration.py \
+  data/out/calibration/lesser-antilles --run-sensitivity
+```

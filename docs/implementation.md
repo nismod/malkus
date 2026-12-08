@@ -383,34 +383,40 @@ helpers write xarray-compatible Zarr arrays. The fields module imports these
 helpers. The footprint module imports `WindFieldSet` locally inside the reducer
 to avoid a runtime import cycle.
 
+`PressureFootprintSet` uses the same event layout with
+`min_sea_level_pressure_mbar`. `compute_pressures` reduces each event directly
+to a minimum and records the catalogue year bounds in the footprint store.
+Both drivers use the footprint module to prepare persisted destinations. It
+checks the grid, event years, completion flags and calculation settings before
+workers write results.
+
 ### ReturnPeriodMapSet and return_period_maps
 
 [rp_map.py](../src/malkus/hazard/rp_map.py) defines `ReturnPeriodMapSet`, backed
 by a DataArray or a Zarr path. Its `data` has dimensions
-`(return_period, lat, lon)` and variable name `max_wind_speed_ms`.
+`(return_period, lat, lon)` and uses `max_wind_speed_ms` for wind or
+`min_sea_level_pressure_mbar` for pressure.
 
 `return_period_maps(footprints, return_periods, output=None)` requires complete
-footprints. It groups events by their supplied year, computes annual maxima,
-sorts them at each cell and assigns the plotting positions
-`(number_of_represented_years + 1) / rank`. Requested periods are linearly
-interpolated in return period and clamped to the observed endpoints.
-
-Only years present in the input enter that calculation; absent years are not
-inserted as zeros. The function materializes annual-maxima and ranked arrays
-in memory. Persisting timestep fields does not make this statistics stage
-fully streaming.
+footprints. Wind takes annual maxima over years with events. Pressure takes
+annual minima over the full catalogue exposure, including the regional
+environmental pressure in every year. Both rank the annual extremes per cell
+and use `(n_years + 1) / rank` to assign plotting positions. Requested periods
+are linearly interpolated and clamped to the empirical endpoints. The annual
+and ranked arrays are held in memory.
 
 `ReturnPeriodMapSet.open` reopens stored maps.
 `write_geotiffs(directory)` writes one EPSG:4326 GeoTIFF per return period,
 flipping the internally ascending latitude axis to north-up raster order.
-Dataset attributes are copied into raster tags.
+Raster tags include the variable name, units and dataset attributes.
+GeoTIFF and Zarr writers permit replacement by maps of the same quantity.
 
 ### pool_return_period_maps
 
-This function combines compatible `ReturnPeriodMapSet` objects, with optional
-non-negative weights in matching list order. Coordinates, resolution and wind
-level must agree. It returns an xarray Dataset containing
-`mean_wind_speed_ms` and `iqr_wind_speed_ms`, optionally persisted to Zarr.
+This function combines maps of the same quantity, with optional non-negative
+weights in matching list order. Coordinates, grid resolution and wind level
+must agree. It returns an xarray Dataset with weighted mean and IQR variables
+for the input quantity, optionally persisted to Zarr.
 
 Pooling summarizes maps at matching return periods; it does not merge event
 catalogues and estimate a new return-period curve.
