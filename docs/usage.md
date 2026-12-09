@@ -4,6 +4,29 @@ Run the shell commands from the repository root after `pixi install`. If you
 want to follow the Python examples in order, run them in the same session using
 `pixi run python`. Choose fresh output-store paths for a new run. [Installation](../README.md#installation)
 
+## Download and prepare IBTrACS
+
+Fetch the current NOAA IBTrACS v04r01 global CSV and convert it to Malkus
+GeoParquet. [NOAA IBTrACS data access](https://www.ncei.noaa.gov/products/international-best-track-archive?name=ib-v4-access)
+
+```bash
+pixi run python scripts/prepare_ibtracs.py
+```
+
+The default destination is
+`data/in/tracks/global/source-ibtracs_epoch-<UTC year>_scenario-none_gcm-none/tracks.geoparquet`.
+The script prints the path when it finishes. Use `--output PATH` to choose a
+different destination or `--csv PATH` to process a saved NOAA CSV. A successful
+rerun replaces the destination with the new catalogue. Pass that path to
+`TrackSet.read_parquet(..., source=TrackSource.IBTRACS)` or to the historical
+runner with `--tracks`.
+
+The converter keeps usable primary and provisional observations and uses
+IBTrACS `SEASON` as the event year. It averages agency winds after applying
+the reference parser's approximate one-minute wind adjustments. Radii are
+converted to kilometres and central pressures to hPa. Coverage depends on
+where all three inputs are available within the model's supported ranges.
+
 ## Load historical IBTrACS tracks and define a grid
 
 `TrackSet.read_parquet` reads Parquet or GeoParquet catalogues. The canonical
