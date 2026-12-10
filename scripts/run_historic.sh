@@ -19,8 +19,8 @@ Options:
   --return-periods PERIODS    Comma-separated return periods (default: 5,10,20)
   --max-cpus N               Maximum worker processes (default: 1)
   --output-dir DIR           Output root (default: data/out/historic)
-  --land-cover PATH          Land-cover raster (default: GlobCover 2009)
-  --roughness-mapping PATH   Roughness CSV (default: land_cover_to_surface_roughness.csv)
+  --land-cover PATH          Land-cover raster (default: GWA4 ESA WorldCover 2021, 50 m)
+  --roughness-mapping PATH   Roughness CSV (default: GWA4 mapping beside the raster)
   --input-wind-level LEVEL   surface or gradient (default: surface)
   --surf-to-grad FACTOR      Vgradient / Vsurface (default: 1/0.85, approximately 1.17647)
   --gradient-height-m HEIGHT Gradient-reference height in metres (default: shared Python setting)
@@ -38,8 +38,9 @@ GRID_RESOLUTION="0.05"
 RETURN_PERIODS_CSV="5,10,20"
 MAX_CPUS="1"
 OUTPUT_DIR="data/out/historic"
-LAND_COVER="data/in/land_cover/glob_cover_2009/GLOBCOVER_L4_200901_200912_V2.3.tif"
-ROUGHNESS_MAPPING="data/in/land_cover/land_cover_to_surface_roughness.csv"
+GWA4_DIR="data/in/land_cover/gwa4_esa_world_cover_2021_50m"
+LAND_COVER="$GWA4_DIR/GWA4_ESA_WorldCover_2021_50m.tif"
+ROUGHNESS_MAPPING="$GWA4_DIR/land_cover_to_surface_roughness.csv"
 INPUT_WIND_LEVEL="surface"
 SURF_TO_GRAD=""  # Omit the option to inherit Python's DEFAULT_SURF_TO_GRAD = 1 / 0.85.
 GRADIENT_HEIGHT_M=""  # Inherit DEFAULT_GRADIENT_HEIGHT_M unless overridden.

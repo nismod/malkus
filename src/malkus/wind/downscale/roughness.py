@@ -4,16 +4,18 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import rasterio
+from rasterio import windows
 from rasterio.enums import Resampling
 from rasterio.transform import from_bounds
 from rasterio.warp import reproject
-from rasterio.windows import Window, from_bounds as window_from_bounds
 
 from malkus.hazard.grid.grid import RegularGrid
 from malkus.wind.levels import DEFAULT_GRADIENT_HEIGHT_M
 
 
-ROUGHNESS_MAPPING_COLUMNS = frozenset({"glob_cover_2009_id", "roughness_length_m"})
+ROUGHNESS_MAPPING_COLUMNS = frozenset({"land_cover_category_id", "roughness_length_m"})
+SOURCE_TILE_SIDE = 2048
+GDAL_CACHE_BYTES = 64 * 1024**2
 
 
 def power_law_scale_factors(
@@ -35,74 +37,85 @@ def roughness_from_land_cover(
     mapping_path: str | Path,
     grid: RegularGrid,
 ) -> np.ndarray:
-    """Map categorical GlobCover data to roughness and average it onto ``grid``.
+    """Map land cover classes to roughness and average it onto ``grid``.
 
-    Only the raster window overlapping the target grid is read. Returned values
-    follow ``grid.shape`` and its south-to-north latitude coordinate order.
+    Read and average source pixels one destination tile at a time. Returned
+    values follow ``grid.shape`` in south-to-north latitude order.
     """
 
     mapping = pd.read_csv(mapping_path, comment="#")
     missing_columns = ROUGHNESS_MAPPING_COLUMNS.difference(mapping.columns)
     if missing_columns:
         raise ValueError(f"Roughness mapping is missing columns: {sorted(missing_columns)}")
-    if mapping["glob_cover_2009_id"].duplicated().any():
+    if mapping["land_cover_category_id"].duplicated().any():
         raise ValueError("Roughness mapping has duplicate land-cover class IDs")
     class_to_roughness = dict(
-        zip(mapping["glob_cover_2009_id"].astype(int), mapping["roughness_length_m"])
+        zip(mapping["land_cover_category_id"].astype(int), mapping["roughness_length_m"])
     )
     if not np.isfinite(np.asarray(list(class_to_roughness.values()), dtype=float)).all() or any(
         value <= 0 for value in class_to_roughness.values()
     ):
         raise ValueError("Roughness mapping values must be finite and positive")
 
-    west = grid.lons[0] - grid.resolution / 2
-    east = grid.lons[-1] + grid.resolution / 2
-    south = grid.lats[0] - grid.resolution / 2
-    north = grid.lats[-1] + grid.resolution / 2
+    west, south, east, north = grid.bbox
     destination_transform = from_bounds(west, south, east, north, grid.nlon, grid.nlat)
 
-    with rasterio.open(land_cover_path) as source:
+    with rasterio.Env(GDAL_CACHEMAX=GDAL_CACHE_BYTES), rasterio.open(land_cover_path) as source:
         if source.crs is None:
             raise ValueError("Land-cover raster must define a CRS")
         if source.crs.to_epsg() != 4326:
-            raise ValueError("v1 land-cover preparation requires an EPSG:4326 raster")
-        requested = window_from_bounds(west, south, east, north, source.transform)
-        full_window = Window(0, 0, source.width, source.height)
-        try:
-            window = requested.round_offsets().round_lengths().intersection(full_window)
-        except rasterio.errors.WindowError as error:
-            raise ValueError("Target grid does not overlap the land-cover raster") from error
-        if window.width <= 0 or window.height <= 0:
+            raise ValueError("Land-cover preparation requires an EPSG:4326 raster")
+        if (west >= source.bounds.right or east <= source.bounds.left
+                or south >= source.bounds.top or north <= source.bounds.bottom):
             raise ValueError("Target grid does not overlap the land-cover raster")
-        classes = source.read(1, window=window)
-        source_transform = source.window_transform(window)
-        valid_classes = np.unique(classes)
-        if source.nodata is not None:
-            valid_classes = valid_classes[valid_classes != source.nodata]
-        unknown = set(valid_classes.astype(int)).difference(class_to_roughness)
-        if unknown:
-            raise ValueError(f"Land-cover classes lack roughness values: {sorted(unknown)}")
-        source_roughness = np.full(classes.shape, np.nan, dtype=np.float32)
-        for class_id, roughness_length in class_to_roughness.items():
-            source_roughness[classes == class_id] = roughness_length
-        destination = np.full((grid.nlat, grid.nlon), np.nan, dtype=np.float32)
-        reproject(
-            source=source_roughness,
-            destination=destination,
-            src_transform=source_transform,
-            src_crs=source.crs,
-            src_nodata=np.nan,
-            dst_transform=destination_transform,
-            dst_crs="EPSG:4326",
-            dst_nodata=np.nan,
-            resampling=Resampling.average,
-        )
+
+        destination = np.empty(grid.shape, dtype=np.float32)
+        tile_cols = max(1, int(SOURCE_TILE_SIDE * source.res[0] / grid.resolution))
+        tile_rows = max(1, int(SOURCE_TILE_SIDE * source.res[1] / grid.resolution))
+        destination_window = windows.Window(0, 0, grid.nlon, grid.nlat)
+        for tile in windows.subdivide(destination_window, height=tile_rows, width=tile_cols):
+            destination[tile.toslices()] = _average_tile(
+                source, class_to_roughness, tile, destination_transform,
+            )
 
     # Raster row order is north-to-south; RegularGrid coordinates are ascending.
-    result = np.flipud(destination)
-    if not np.isfinite(result).all():
+    return np.flipud(destination)
+
+
+def _average_tile(source, class_to_roughness, tile, destination_transform) -> np.ndarray:
+    requested = windows.from_bounds(*windows.bounds(tile, destination_transform), source.transform)
+    # Remove subpixel floating point noise, then use slices to round outward.
+    window = windows.Window.from_slices(*requested.round(8).toslices()).crop(source.height, source.width)
+    if window.width == 0 or window.height == 0:
         raise ValueError("Land-cover raster leaves uncovered cells in the target grid")
-    return result
+    classes = source.read(1, window=window)
+    valid_classes = np.unique(classes)
+    if source.nodata is not None:
+        if np.isnan(source.nodata):
+            valid_classes = valid_classes[~np.isnan(valid_classes)]
+        else:
+            valid_classes = valid_classes[valid_classes != source.nodata]
+    unknown = set(valid_classes.tolist()).difference(class_to_roughness)
+    if unknown:
+        raise ValueError(f"Land-cover classes lack roughness values: {sorted(unknown)}")
+    roughness = np.full(classes.shape, np.nan, dtype=np.float32)
+    for class_id in valid_classes:
+        roughness[classes == class_id] = class_to_roughness[class_id]
+    average = np.full((tile.height, tile.width), np.nan, dtype=np.float32)
+    reproject(
+        source=roughness,
+        destination=average,
+        src_transform=source.window_transform(window),
+        src_crs=source.crs,
+        src_nodata=np.nan,
+        dst_transform=windows.transform(tile, destination_transform),
+        dst_crs=source.crs,
+        dst_nodata=np.nan,
+        resampling=Resampling.average,
+    )
+    if not np.isfinite(average).all():
+        raise ValueError("Land-cover raster leaves uncovered cells in the target grid")
+    return average
 
 
 def surface_roughness_factors(

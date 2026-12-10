@@ -26,16 +26,16 @@ from malkus.wind.levels import validate_surf_to_grad
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     defaults = CalibrationSettings()
+    land_cover_dir = Path("data/in/land_cover/gwa4_esa_world_cover_2021_50m")
     parser.add_argument("--tracks", type=Path, default=Path(
         "data/in/tracks/lesser-antilles/source-ibtracs_epoch-2020_scenario-none_gcm-none/tracks.geoparquet",
     ))
     parser.add_argument("--bbox", nargs=4, type=float, default=(-65, 10, -58, 20),
                         metavar=("WEST", "SOUTH", "EAST", "NORTH"))
-    parser.add_argument("--land-cover", type=Path, default=Path(
-        "data/in/land_cover/glob_cover_2009/GLOBCOVER_L4_200901_200912_V2.3.tif",
-    ))
+    parser.add_argument("--land-cover", type=Path,
+                        default=land_cover_dir / "GWA4_ESA_WorldCover_2021_50m.tif")
     parser.add_argument("--roughness-mapping", type=Path,
-                        default=Path("data/in/land_cover/land_cover_to_surface_roughness.csv"))
+                        default=land_cover_dir / "land_cover_to_surface_roughness.csv")
     parser.add_argument("--roughness-resolution-deg", type=float, default=0.05)
     parser.add_argument("--h-values", nargs="+", type=float, help="Candidate heights in metres (default: 10–2000, log spaced)")
     parser.add_argument("--max-cpus", type=int, default=1,

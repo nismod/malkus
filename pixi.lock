@@ -5789,7 +5789,7 @@ packages:
   - pyarrow
   - xarray
   - zarr>=2.18,<3
-  - rasterio
+  - rasterio>=1.4
   - rioxarray
   - matplotlib
   - statsmodels

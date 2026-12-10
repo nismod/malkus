@@ -13,7 +13,7 @@ pixi run python scripts/calibrate.py
 ```
 
 The defaults use the Lesser Antilles IBTrACS catalogue, bbox
-`(-65, 10, -58, 20)`, GlobCover 2009 and the existing roughness mapping.
+`(-65, 10, -58, 20)`, the GWA4 ESA WorldCover 2021 50 m raster and its roughness mapping.
 The shared defaults are defined once in
 [`CalibrationSettings`](../src/malkus/calibration/settings.py). The library,
 calibration script and diagnostics use this same dataclass. Command-line options

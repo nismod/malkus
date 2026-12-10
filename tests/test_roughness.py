@@ -26,7 +26,7 @@ def test_land_cover_mapping_is_averaged_onto_grid(tmp_path):
         dataset.write(classes, 1)
     pd.DataFrame(
         {
-            "glob_cover_2009_id": [11, 210],
+            "land_cover_category_id": [11, 210],
             "roughness_length_m": [0.1, 0.0003],
         }
     ).to_csv(mapping_path, index=False)

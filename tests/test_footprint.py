@@ -121,7 +121,7 @@ def test_downscale_catalogue_to_separate_store(
     ) as dataset:
         dataset.write(data, 1)
     pd.DataFrame(
-        {"glob_cover_2009_id": [1], "roughness_length_m": [0.05]}
+        {"land_cover_category_id": [1], "roughness_length_m": [0.05]}
     ).to_csv(mapping_path, index=False)
     roughness = SurfaceRoughness(
         land_cover_path=land_cover_path,

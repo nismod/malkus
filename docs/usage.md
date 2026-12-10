@@ -65,7 +65,7 @@ from malkus import SurfaceRoughness, WindFieldSet, compute_winds, initialize_win
 
 roughness = SurfaceRoughness(
     land_cover_path="data/in/land_cover/glob_cover_2009/GLOBCOVER_L4_200901_200912_V2.3.tif",
-    mapping_path="data/in/land_cover/land_cover_to_surface_roughness.csv",
+    mapping_path="data/in/land_cover/glob_cover_2009/land_cover_to_surface_roughness.csv",
 )
 wind_timesteps = initialize_wind_fields(output_dir / "wind-timesteps.zarr", tracks, grid)
 wind_footprints = compute_winds(

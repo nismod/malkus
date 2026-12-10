@@ -443,7 +443,7 @@ tracks = TrackSet.read_parquet(
 grid = RegularGrid.from_bbox(bounds, resolution=0.05)
 roughness = SurfaceRoughness(
     "data/in/land_cover/glob_cover_2009/GLOBCOVER_L4_200901_200912_V2.3.tif",
-    "data/in/land_cover/land_cover_to_surface_roughness.csv",
+    "data/in/land_cover/glob_cover_2009/land_cover_to_surface_roughness.csv",
 )
 footprints = compute_winds(
     tracks, grid,
