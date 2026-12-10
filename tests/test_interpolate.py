@@ -38,3 +38,15 @@ def test_adaptive_interpolation_rejects_invalid_spacing(
         interpolate_track(track_frame(), spacing_factor=0)
     with pytest.raises(ValueError, match="spacing_factor"):
         interpolate_track(track_frame(), spacing_factor=float("nan"))
+
+
+@pytest.mark.parametrize("spacing_factor", [None, 0.5])
+def test_interpolation_skips_gaps_longer_than_twelve_hours(track_frame, spacing_factor):
+    track = track_frame().assign(
+        time_utc=pd.to_datetime(["2000-01-01T00:00Z", "2000-01-01T12:00Z", "2000-01-02T00:30Z"]),
+    )
+    first, gap_start, gap_end = track.time_utc
+    result = interpolate_track(track, "4h", spacing_factor=spacing_factor)
+    assert result.time_utc.between(first, gap_start, inclusive="neither").any()
+    assert not result.time_utc.between(gap_start, gap_end, inclusive="neither").any()
+    assert track.time_utc.isin(result.time_utc).all()

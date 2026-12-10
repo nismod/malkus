@@ -139,6 +139,7 @@ are earth-relative.
 ### 2.1 Sampling the track
 
 [interpolate.py](../src/malkus/wind/interpolate.py) supports two sampling schemes.
+Both skip interpolation between consecutive track fixes more than 12 hours apart.
 
 **Fixed temporal frequency.** The default API frequency is one hour. Original
 timestamps and regularly spaced target timestamps are combined, and latitude,

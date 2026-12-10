@@ -7,6 +7,8 @@ import pyproj
 from malkus.tracks.schema import require_columns
 
 
+MAX_INTERPOLATION_GAP = pd.Timedelta(hours=12)
+
 INTERPOLATED_COLUMNS = (
     "lat",
     "lon",
@@ -41,13 +43,16 @@ def interpolate_track(
         raise ValueError("interpolate_track accepts exactly one track_id")
     if track["time_utc"].duplicated().any():
         raise ValueError("Track contains duplicate time_utc observations")
+    long_gaps = track["time_utc"].diff().iloc[1:].gt(MAX_INTERPOLATION_GAP).to_numpy()
+    gap_starts = np.flatnonzero(long_gaps)
     if spacing_factor is not None:
         if not np.isfinite(spacing_factor) or spacing_factor <= 0:
             raise ValueError("spacing_factor must be finite and positive")
-        result = _interpolate_track_by_distance(track, spacing_factor, columns)
-        if preserve_observations:
+        result = _interpolate_track_by_distance(track, spacing_factor, columns, long_gaps)
+        if preserve_observations or len(gap_starts):
+            observations = track if preserve_observations else track.iloc[np.r_[gap_starts, gap_starts + 1]]
             result = (
-                pd.concat([track, result], ignore_index=True)
+                pd.concat([observations, result], ignore_index=True)
                 .drop_duplicates("time_utc")
                 .sort_values("time_utc")
                 .reset_index(drop=True)
@@ -60,6 +65,10 @@ def interpolate_track(
 
     source = track.set_index("time_utc")
     target_index = pd.date_range(source.index[0], source.index[-1], freq=frequency, tz="UTC")
+    if len(gap_starts):
+        starts, ends = source.index[gap_starts], source.index[gap_starts + 1]
+        gaps = pd.IntervalIndex.from_arrays(starts, ends, closed="neither")
+        target_index = target_index[gaps.get_indexer(target_index) == -1].union(starts).union(ends)
     if preserve_observations:
         target_index = target_index.union(source.index)
     combined = source.reindex(source.index.union(target_index)).sort_index()
@@ -81,7 +90,7 @@ def interpolate_track(
 
 
 def _interpolate_track_by_distance(
-    track: pd.DataFrame, spacing_factor: float, columns: tuple[str, ...],
+    track: pd.DataFrame, spacing_factor: float, columns: tuple[str, ...], long_gaps: np.ndarray,
 ) -> pd.DataFrame:
     """
     Interpolate a track using an RMW-scaled eye-travel distance. With
@@ -106,7 +115,9 @@ def _interpolate_track_by_distance(
     fraction = 0.0
     while segment < len(distances):
         segment_distance = float(distances[segment])
-        if segment_distance <= 0:
+        if long_gaps[segment] or segment_distance <= 0:
+            if long_gaps[segment]:
+                accumulated = 0.0
             segment += 1
             fraction = 0.0
             continue
