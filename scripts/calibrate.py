@@ -1,4 +1,7 @@
-"""Calibrate gradient height against hourly ISD airport winds and IBTrACS."""
+"""Calibrate gradient height against hourly ISD airport winds and IBTrACS.
+
+Use --max-cpus to evaluate candidate heights in parallel. The default is 1.
+"""
 
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
@@ -34,6 +37,8 @@ def parse_args():
                         default=Path("data/in/land_cover/land_cover_to_surface_roughness.csv"))
     parser.add_argument("--roughness-resolution-deg", type=float, default=0.05)
     parser.add_argument("--h-values", nargs="+", type=float, help="Candidate heights in metres (default: 10–2000, log spaced)")
+    parser.add_argument("--max-cpus", type=int, default=1,
+                        help="Maximum worker processes for the candidate height scan (default: 1)")
     parser.add_argument("--max-distance-km", type=float, default=defaults.max_distance_km,
                         help=f"Closest-approach cutoff in km (default: {defaults.max_distance_km:g})")
     parser.add_argument("--window-hours", type=float, default=defaults.window_hours,
@@ -63,6 +68,8 @@ def parse_args():
             parser.error(f"{name.replace('_', '-')} must be finite and positive")
     if args.minimum_observations < 1:
         parser.error("minimum-observations must be at least one")
+    if args.max_cpus < 1:
+        parser.error("--max-cpus must be at least one")
     args.settings = replace(
         defaults, max_distance_km=args.max_distance_km, window_hours=args.window_hours,
         minimum_observations=args.minimum_observations,
@@ -122,7 +129,9 @@ def main() -> int:
         observations = load_observations(windows, args.cache_dir)
         matched = match_observations(windows, observations)
         summary["available_matched_reports"] = len(matched)
-        hourly, pairs, scan, results = calibrate(model, matched, args.heights, primary_response=args.response)
+        hourly, pairs, scan, results = calibrate(
+            model, matched, args.heights, primary_response=args.response, max_cpus=args.max_cpus,
+        )
         hourly.to_parquet(args.output_dir / "matched_hourly.parquet", index=False)
         pairs.to_parquet(args.output_dir / "event_station.parquet", index=False)
         scan.to_csv(args.output_dir / "height_scan.csv", index=False)

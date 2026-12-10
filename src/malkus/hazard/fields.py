@@ -358,7 +358,7 @@ def _iter_surface_vectors(
             # Assignment may fail after modifying one component; reset both.
             u.fill(0)
             v.fill(0)
-            logger.warning(
+            logger.debug(
                 "Wind evaluation failed for event %r at %s; using zero vectors: %s",
                 observation.track_id, observation.time_utc, error,
             )

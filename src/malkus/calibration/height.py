@@ -1,8 +1,10 @@
 """Fit an effective gradient height using matched event-station wind records."""
 
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import partial
 import logging
+import multiprocessing as mp
 import warnings
 
 import numpy as np
@@ -279,17 +281,28 @@ def zero_bias_height(scan: pd.DataFrame) -> dict:
     }
 
 
+def _predict_height(height, *, model, samples, event_ids):
+    return model.sample(model.vectors(height, event_ids), samples)
+
+
 def calibrate(model: StationWindModel, samples: pd.DataFrame, heights: np.ndarray,
-              *, primary_response: str = "mean"):
+              *, primary_response: str = "mean", max_cpus: int = 1):
     """Scan heights, fix a common sample, fit both responses, and verify roots."""
 
+    if max_cpus < 1:
+        raise ValueError("max_cpus must be at least one")
     samples = samples.reset_index(drop=True)
-    predictions = []
-    event_ids = samples.event_id.unique()
-    for height in heights:
-        logger.info("Evaluating h=%.3f m at airport locations", height)
-        vectors = model.vectors(height, event_ids)
-        predictions.append(model.sample(vectors, samples))
+    predict_height = partial(_predict_height, model=model, samples=samples, event_ids=samples.event_id.unique())
+    workers = min(max_cpus, len(heights))
+    if workers > 1:
+        logger.info("Evaluating %d candidate heights using %d worker processes", len(heights), workers)
+        with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn")) as executor:
+            predictions = list(executor.map(predict_height, heights))
+    else:
+        predictions = []
+        for height in heights:
+            logger.info("Evaluating h=%.3f m at airport locations", height)
+            predictions.append(predict_height(height))
     return fit_calibration(
         samples, heights, np.asarray(predictions), model.settings,
         primary_response=primary_response,
