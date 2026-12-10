@@ -18,6 +18,7 @@ from malkus.calibration.height import (
 )
 from malkus.calibration.isd import airport_stations, load_observations
 from malkus.calibration.settings import CalibrationSettings
+from malkus.tracks.intensity import SAFFIR_SIMPSON_MIN_WIND_KT
 from malkus.wind.downscale.roughness import roughness_from_land_cover
 from malkus.wind.levels import validate_surf_to_grad
 
@@ -41,6 +42,8 @@ def parse_args():
                         help="Maximum worker processes for the candidate height scan (default: 1)")
     parser.add_argument("--max-distance-km", type=float, default=defaults.max_distance_km,
                         help=f"Closest-approach cutoff in km (default: {defaults.max_distance_km:g})")
+    parser.add_argument("--min-storm-category", type=int, choices=tuple(SAFFIR_SIMPSON_MIN_WIND_KT),
+                        help="Minimum track intensity at closest approach (0: tropical storm, 1–5: Saffir–Simpson category)")
     parser.add_argument("--window-hours", type=float, default=defaults.window_hours,
                         help=f"Time-window half-width in hours (default: {defaults.window_hours:g})")
     parser.add_argument("--minimum-observations", type=int, default=defaults.minimum_observations,
@@ -74,6 +77,7 @@ def parse_args():
         defaults, max_distance_km=args.max_distance_km, window_hours=args.window_hours,
         minimum_observations=args.minimum_observations,
         observation_floor_ms=args.observation_floor_ms, surf_to_grad=args.surf_to_grad,
+        min_storm_category=args.min_storm_category,
     )
     args.heights = heights
     return args
@@ -125,6 +129,8 @@ def main() -> int:
         write_summary()
         logging.info("%d event-station windows pass the %.0f km closest-approach selection", len(windows), settings.max_distance_km)
         if windows.empty:
+            if settings.min_storm_category is not None:
+                raise ValueError("No storm–station pairs meet the distance, record period and minimum storm category criteria")
             raise ValueError("No tracks pass within the station distance cutoff during its period of record")
         observations = load_observations(windows, args.cache_dir)
         matched = match_observations(windows, observations)

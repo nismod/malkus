@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from malkus import TrackSet, TrackSource
+from malkus.tracks.intensity import MS_PER_KNOT, SAFFIR_SIMPSON_MIN_WIND_MS
 from malkus.wind.env_pressure import ENV_PRESSURE
 
 
@@ -33,7 +34,6 @@ OPTIONAL_COLUMNS = {"NAME", "NUMBER", "DIST2LAND"}
 TRACK_PRIORITY = {"MAIN": 0, "US-PROVISIONAL": 1, "PROVISIONAL": 2}
 
 KM_PER_NAUTICAL_MILE = 1.852
-MS_PER_KNOT = KM_PER_NAUTICAL_MILE / 3.6
 
 """
 Wind scale and shift values taken from CLIMADA: climada.hazard.tc_tracks
@@ -150,7 +150,9 @@ def read_ibtracs(csv_path: Path) -> TrackSet:
     tracks["year"] = events["year"].transform("first").astype(int)
     tracks["timestep"] = events.cumcount()
     tracks["month"] = tracks["time_utc"].dt.month
-    tracks["category"] = np.searchsorted([18, 33, 43, 50, 58, 70], tracks["max_wind_speed_ms"], side="right") - 1
+    tracks["category"] = np.searchsorted(
+        tuple(SAFFIR_SIMPSON_MIN_WIND_MS.values()), tracks["max_wind_speed_ms"], side="right",
+    ) - 1
     if "NAME" in raw:
         tracks["name"] = raw.loc[tracks.index, "NAME"].str.strip()
     if "NUMBER" in raw:

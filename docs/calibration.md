@@ -81,6 +81,9 @@ By default, pairs within 200 km qualify for a ±12-hour analysis window, clipped
 available track and station period of record. No wind-speed prediction is
 needed to select these windows.
 
+Use `--min-storm-category` to require a minimum IBTrACS track Vmax at each station's closest approach, with `0` for tropical storm and `1`–`5` for Saffir–Simpson categories.
+The cutoff is inclusive, and each qualifying pair contributes its full analysis window.
+
 Only station-years needed by the selected windows are fetched, with four
 download threads. Complete CSVs are cached under
 `data/in/observations/noaa-isd/`. Missing station-years are skipped;

@@ -13,6 +13,7 @@ import pyproj
 
 from malkus.hazard.fields import _iter_surface_vectors
 from malkus.hazard.grid.grid import PointCloud, RegularGrid
+from malkus.tracks.intensity import SAFFIR_SIMPSON_MIN_WIND_MS
 from malkus.tracks.source import WindSpeedReference
 from malkus.tracks.trackset import TrackSet
 from malkus.wind.downscale.roughness import power_law_scale_factors
@@ -83,13 +84,17 @@ class StationWindModel:
         }
 
     def windows(self) -> pd.DataFrame:
-        """Select nearby passages and fix time windows using track geometry."""
+        """Select nearby passages by track geometry and optional intensity at CPA."""
 
         geod = pyproj.Geod(ellps="WGS84")
         width = pd.Timedelta(hours=self.settings.window_hours)
+        category = self.settings.min_storm_category
+        min_vmax_ms = None if category is None else SAFFIR_SIMPSON_MIN_WIND_MS[category]
+        excluded = 0
         rows = []
         for event_id, track in self.tracks.items():
             times = pd.DatetimeIndex(track.time_utc)
+            vmax = track.max_wind_speed_ms.to_numpy()
             for station in self.stations.itertuples(index=False):
                 _, _, distance = geod.inv(
                     track.lon.to_numpy(), track.lat.to_numpy(),
@@ -104,8 +109,17 @@ class StationWindModel:
                 end = min(closest + width, times[-1], station.end + pd.Timedelta(days=1))
                 inside = (times >= start) & (times <= end)
                 if inside.any():
-                    rows.append((event_id, station.station_id, closest, closest_distance_km, start, end))
-        return pd.DataFrame(rows, columns=[*PAIR, "closest_approach_utc", "closest_distance_km", "start", "end"])
+                    cpa_vmax_ms = vmax[closest_index]
+                    if min_vmax_ms is not None and (not np.isfinite(cpa_vmax_ms) or cpa_vmax_ms < min_vmax_ms):
+                        excluded += 1
+                        continue
+                    rows.append((event_id, station.station_id, closest, closest_distance_km, cpa_vmax_ms, start, end))
+        if min_vmax_ms is not None:
+            logger.info("Minimum storm category %d at closest approach excluded %d otherwise eligible pairs",
+                        category, excluded)
+        return pd.DataFrame(rows, columns=[
+            *PAIR, "closest_approach_utc", "closest_distance_km", "closest_approach_vmax_ms", "start", "end",
+        ])
 
     def sample(self, vectors: dict[str, np.ndarray], samples: pd.DataFrame) -> np.ndarray:
         """Interpolate hourly components to report times, then form magnitudes."""
