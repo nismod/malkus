@@ -1,5 +1,6 @@
 """Land-cover roughness preparation and power-law wind downscaling."""
 
+import logging
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -13,6 +14,7 @@ from malkus.hazard.grid.grid import RegularGrid
 from malkus.wind.levels import DEFAULT_GRADIENT_HEIGHT_M
 
 
+logger = logging.getLogger(__name__)
 ROUGHNESS_MAPPING_COLUMNS = frozenset({"land_cover_category_id", "roughness_length_m"})
 SOURCE_TILE_SIDE = 2048
 GDAL_CACHE_BYTES = 64 * 1024**2
@@ -43,6 +45,8 @@ def roughness_from_land_cover(
     values follow ``grid.shape`` in south-to-north latitude order.
     """
 
+    logger.info("Building surface roughness map from %s on a %d × %d grid at %g° resolution",
+                land_cover_path, grid.nlat, grid.nlon, grid.resolution)
     mapping = pd.read_csv(mapping_path, comment="#")
     missing_columns = ROUGHNESS_MAPPING_COLUMNS.difference(mapping.columns)
     if missing_columns:
