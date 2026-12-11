@@ -475,7 +475,7 @@ catalogue metadata. Run the shell runners from the repository root.
 | [run_all_tracksets.sh](../scripts/run_all_tracksets.sh) | Discover canonical catalogues, invoke the per-trackset runner, and pool contemporary/future maps |
 | [filter_tracksets_by_bbox.py](../scripts/filter_tracksets_by_bbox.py) | Write regional track catalogues using source inference and buffered bbox filtering |
 | [pool_rp_maps.py](../scripts/pool_rp_maps.py) | Discover and select map stores; optionally give each source family equal total weight |
-| [plot_track_footprints.py](../scripts/plot_track_footprints.py) | Plot an event footprint, track overlay and raw-observation attribute distributions |
+| [plot_track_footprints.py](../scripts/plot_track_footprints.py) | Plot an event footprint with a track overlay and storm name when available |
 | [plot_rp_map_accumulation.py](../scripts/plot_rp_map_accumulation.py) | Animate the change in return-period maps as catalogue years accumulate |
 | [plot_pooled_rp_maps.py](../scripts/plot_pooled_rp_maps.py) | Plot pooled means and interquartile ranges |
 | [plot_adaptive_interpolation_demo.py](../scripts/plot_adaptive_interpolation_demo.py) | Compare footprints under different temporal and spatial sampling choices |
