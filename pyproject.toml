@@ -19,3 +19,6 @@ dependencies = [
     "statsmodels",
     "tqdm",
 ]
+
+[tool.setuptools.package-data]
+"malkus.calibration" = ["airport_countries.csv"]

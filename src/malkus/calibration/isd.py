@@ -1,6 +1,8 @@
 """Download and decode NOAA ISD airport observations."""
 
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+from importlib.resources import files
 import logging
 from pathlib import Path
 from shutil import copyfileobj
@@ -16,24 +18,26 @@ HOURLY_URL = "https://noaa-global-hourly-pds.s3.amazonaws.com/{year}/{station_id
 logger = logging.getLogger(__name__)
 
 
-# Regional ICAO prefixes, with airport-specific entries for the French and
-# Dutch Caribbean territories. NOAA's CTRY codes vary between historic records.
-COUNTRY_BY_ICAO = {
-    "TA": "Antigua and Barbuda", "TB": "Barbados", "TD": "Dominica",
-    "TG": "Grenada", "TI": "U.S. Virgin Islands", "TK": "Saint Kitts and Nevis",
-    "TL": "Saint Lucia", "TQ": "Anguilla", "TR": "Montserrat",
-    "TT": "Trinidad and Tobago", "TU": "British Virgin Islands",
-    "TV": "Saint Vincent and the Grenadines", "SV": "Venezuela",
-    "TFFJ": "Saint Barthélemy", "TFFF": "Martinique", "TFFR": "Guadeloupe",
-    "TNCE": "Caribbean Netherlands", "TNCM": "Sint Maarten",
-}
+@lru_cache(maxsize=1)
+def _airport_countries() -> dict[str, str]:
+    with files(__package__).joinpath("airport_countries.csv").open(encoding="utf-8") as file:
+        return pd.read_csv(file, comment="#", index_col="icao", keep_default_na=False).country.to_dict()
 
 
 def airport_country(icao: str) -> str:
-    """Return the country/territory of a regional airport, or Unknown."""
+    """Return the country or territory of an airport, or Unknown."""
 
     icao = str(icao).strip().upper()
-    return next((COUNTRY_BY_ICAO[prefix] for prefix in (icao[:4], icao[:2]) if prefix in COUNTRY_BY_ICAO), "Unknown")
+    return _airport_countries().get(icao, "Unknown")
+
+
+def station_countries(stations: pd.DataFrame) -> pd.Series:
+    """Fill missing or Unknown labels in saved stations using their ICAO codes."""
+
+    countries = stations.get("country", pd.Series(index=stations.index, dtype="string")).astype("string").str.strip()
+    missing = countries.isna() | countries.str.casefold().isin(["", "unknown"])
+    countries.loc[missing] = stations.loc[missing, "icao"].map(airport_country)
+    return countries
 
 
 def download(url: str, path: Path) -> Path | None:

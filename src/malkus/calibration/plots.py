@@ -21,7 +21,7 @@ from malkus.tracks.trackset import TrackSet
 
 from .diagnostics import CalibrationCase
 from .height import PAIR, StationWindModel, fit_bias, match_observations, random_effects
-from .isd import HOURLY_URL, airport_country, download, read_winds
+from .isd import HOURLY_URL, download, read_winds, station_countries
 from .settings import CalibrationSettings
 
 
@@ -144,6 +144,7 @@ def station_event_plots(case, output):
     height_norm = LogNorm(vmin=case.heights.min(), vmax=case.heights.max())
     groups = dict(list(hourly.groupby(PAIR, sort=False)))
     stations = case.stations.set_index("station_id")
+    countries = station_countries(stations)
     window = case.summary["settings"]["window_hours"]
     folder = output / "event_station_panels"
     folder.mkdir(parents=True, exist_ok=True)
@@ -158,9 +159,7 @@ def station_event_plots(case, output):
         cpa = data.closest_approach_utc.iloc[0]
         row = pairs.loc[key]
         airport = stations.loc[station]
-        country = airport.get("country")
-        if pd.isna(country) or not str(country).strip():
-            country = airport_country(airport.icao)
+        country = countries.loc[station]
         airport_title = f"{country} · {airport['name']}"
         storm = f"{storm_names[event]} ({event})" if storm_names[event] else event
         observed = observation_groups.get(key, data.iloc[:0]).sort_values("time_utc")
@@ -376,8 +375,7 @@ def residual_matrix(case, output):
 
     pairs = case.at_height(case.pairs)
     stations = case.stations.set_index("station_id").loc[pairs.station_id.unique()].copy()
-    countries = stations.get("country", pd.Series(index=stations.index, dtype=str))
-    stations["country"] = countries.replace("", np.nan).fillna(stations.icao.map(airport_country))
+    stations["country"] = station_countries(stations)
     stations = stations.sort_values(
         ["country", "lat", "lon"], ascending=[True, False, True],
     )

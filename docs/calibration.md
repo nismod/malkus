@@ -74,6 +74,8 @@ Stations must have an ICAO identifier, lie inside the bbox and have an
 overlapping period of record. Identifiers combine the six-character USAF code
 and five-character WBAN code, retaining leading zeros. Separate inventory
 records for one airport retain their own identifiers.
+Country and territory labels use the bundled [OurAirports](https://ourairports.com/data/)
+ICAO lookup.
 
 For each event-station, WGS84 distances are calculated along the hourly
 interpolated track. The nearest hourly position defines closest approach.
