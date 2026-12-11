@@ -96,6 +96,7 @@ def test_incomplete_storage_failures_can_be_retried(tmp_path, track_frame, grid,
 def test_invalid_pressure_zeros_timestep_and_continues(
     tmp_path, multi_trackset, grid, caplog, bad_pressure_hpa, output_mode,
 ):
+    caplog.set_level("DEBUG", logger=fields_module.__name__)
     original = multi_trackset().tracks
     frame = original.copy()
     frame.loc[frame.index[0], "min_pressure_hpa"] = bad_pressure_hpa
@@ -137,6 +138,7 @@ def test_invalid_pressure_zeros_timestep_and_continues(
 def test_any_evaluation_failure_zeros_both_components_of_only_that_timestep(
     tmp_path, track_frame, grid, monkeypatch, caplog, failure,
 ):
+    caplog.set_level("DEBUG", logger=fields_module.__name__)
     evaluate = fields_module.evaluate_at_points
 
     def faulty_evaluation(lons, lats, **kwargs):
