@@ -87,17 +87,16 @@ def _render_frame(index: int, *, event_id: str, title: str, quiver_step: int, di
     sample = slice(None, None, quiver_step)
     quiver_speed = speed[sample, sample]
     invalid = ~np.isfinite(quiver_speed) | (quiver_speed == 0)
-    arrows = ax.quiver(
+    ax.quiver(
         grid.lons[sample], grid.lats[sample],
         np.ma.array(u[sample, sample], mask=invalid), np.ma.array(v[sample, sample], mask=invalid),
         angles="uv", scale_units="width", scale=QUIVER_SCALE, pivot="tail",
         width=0.003, minlength=0, color="black", zorder=3,
     )
-    ax.quiverkey(arrows, 0.08, 1.02, 30, "30 m/s", labelpos="E")
     ax.set(xlim=(west, east), ylim=(south, north), xlabel="Longitude [deg]", ylabel="Latitude [deg]",
            aspect="equal")
     timestamp = np.datetime_as_string(frame.time.values, unit="m").replace("T", " ")
-    ax.set_title(f"{title} · {timestamp} UTC", pad=24)
+    ax.set_title(f"{title} · {timestamp} UTC")
     add_map_colorbar(ax, image, label=r"Wind speed [m s$^{-1}$]")
     path = directory / f"frame-{index:06d}.png"
     fig.savefig(path, dpi=100, facecolor="white")
