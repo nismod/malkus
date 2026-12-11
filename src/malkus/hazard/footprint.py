@@ -6,11 +6,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from textwrap import indent
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
+from urllib.parse import quote
 
 import numpy as np
 import xarray as xr
 import zarr
 
+from malkus.hazard.geotiff import _write_grid_geotiff
 from malkus.hazard.grid.grid import RegularGrid
 from malkus.tracks.trackset import TrackSet
 
@@ -114,6 +116,33 @@ class _FootprintSet:
             suffix = "..." if len(missing) > 5 else ""
             kind = self._quantity.name.capitalize()
             raise ValueError(f"{kind} footprints are incomplete; missing events: {preview}{suffix}")
+
+    def write_geotiffs(self, directory: str | Path, *, overwrite: bool = False) -> list[Path]:
+        """Write one north-up EPSG:4326 GeoTIFF per event from a complete set."""
+
+        self.require_complete()
+        data = self.data
+        grid = _grid_from_dataset(data)
+        quantity = self._quantity
+        directory = Path(directory)
+        event_ids = data["event"].values.astype(str)
+        paths = [directory / f"event_{quote(event_id, safe='')}.tif" for event_id in event_ids]
+        if len({path.name.casefold() for path in paths}) != len(paths):
+            raise ValueError("Footprint event IDs produce colliding GeoTIFF filenames")
+        for path in paths:
+            if path.is_dir():
+                raise IsADirectoryError(path)
+            if not overwrite and (path.exists() or path.is_symlink()):
+                raise FileExistsError(f"GeoTIFF already exists: {path}")
+        directory.mkdir(parents=True, exist_ok=True)
+
+        for index, (event_id, year, path) in enumerate(zip(event_ids, data["year"].values, paths)):
+            _write_grid_geotiff(
+                path, data[quantity.variable].isel(event=index).values, grid, units=quantity.units,
+                tags={**data.attrs, "event_id": event_id, "year": year, "variable": quantity.variable},
+                overwrite=overwrite, nodata=np.nan, compression="deflate",
+            )
+        return paths
 
 
 @dataclass(frozen=True, repr=False)
@@ -355,7 +384,7 @@ def _validate_footprint_dataset(dataset: xr.Dataset, variable: str) -> None:
         raise ValueError("Footprint dataset is missing grid_resolution_deg")
 
 
-def _grid_from_dataset(data: xr.Dataset) -> RegularGrid:
+def _grid_from_dataset(data: xr.Dataset | xr.DataArray) -> RegularGrid:
     return RegularGrid(
         lats=data["lat"].values,
         lons=data["lon"].values,

@@ -21,7 +21,6 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.collections import LineCollection
-from matplotlib.patheffects import withStroke
 import numpy as np
 from PIL import Image, ImageChops
 from pyarrow.dataset import dataset

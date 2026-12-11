@@ -10,7 +10,6 @@ from typing import Literal
 import numpy as np
 import rasterio
 import xarray as xr
-from rasterio.transform import from_origin
 
 from malkus.hazard.footprint import (
     PASCALS_PER_MILLIBAR,
@@ -20,7 +19,9 @@ from malkus.hazard.footprint import (
     _PRESSURE,
     _WIND,
     _Quantity,
+    _grid_from_dataset,
 )
+from malkus.hazard.geotiff import _write_grid_geotiff
 from malkus.wind.env_pressure import ENV_PRESSURE
 
 
@@ -95,43 +96,18 @@ class ReturnPeriodMapSet:
         output_directory.mkdir(parents=True, exist_ok=True)
         data = self.data
         quantity = _MAP_QUANTITIES[data.name]
-        resolution = float(data.attrs["grid_resolution_deg"])
-        lats = data["lat"].values
-        lons = data["lon"].values
-        transform = from_origin(
-            float(lons[0] - resolution / 2),
-            float(lats[-1] + resolution / 2),
-            resolution,
-            resolution,
-        )
+        grid = _grid_from_dataset(data)
 
         periods = data["return_period"].values
         paths = [output_directory / f"return_period_{period:g}_year.tif" for period in periods]
         for path in paths:
             _check_geotiff_output(path, quantity)
         for period, path in zip(periods, paths):
-            north_up_values = data.sel(return_period=period).values[::-1, :]
-            with rasterio.open(
-                path,
-                "w",
-                driver="GTiff",
-                height=len(lats),
-                width=len(lons),
-                count=1,
-                dtype="float32",
-                crs="EPSG:4326",
-                transform=transform,
-            ) as destination:
-                destination.write(north_up_values.astype(np.float32), 1)
-                destination.set_band_unit(1, quantity.units)
-                destination.update_tags(
-                    **{
-                        **{key: str(value) for key, value in data.attrs.items()},
-                        "return_period_years": f"{period:g}",
-                        "units": quantity.units,
-                        "variable": quantity.variable,
-                    }
-                )
+            _write_grid_geotiff(
+                path, data.sel(return_period=period).values, grid, units=quantity.units,
+                tags={**data.attrs, "return_period_years": f"{period:g}", "variable": quantity.variable},
+                overwrite=True,
+            )
         return paths
 
 
