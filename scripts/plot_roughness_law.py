@@ -16,8 +16,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gradient-heights", nargs="+", type=float, default=[500, 1500, 5000])
     parser.add_argument("--max-height", type=float, default=10000, help="Maximum gradient height in the sensitivity panel [m]")
-    parser.add_argument("--output", type=Path, default=Path("data/out/calibration/roughness_law.png"))
+    parser.add_argument("--name", help="Region name for plots under data/out/NAME/calibration")
+    parser.add_argument("--output", help="Full plot file path")
     args = parser.parse_args()
+    if args.output is None:
+        if args.name is None:
+            parser.error("provide --name or an explicit --output")
+        if args.name in ("", ".", "..") or "/" in args.name:
+            parser.error("--name must be a single directory name")
+        args.output = Path("data/out") / args.name / "calibration" / "roughness_law.png"
+    else:
+        if not args.output:
+            parser.error("--output must be nonempty")
+        args.output = Path(args.output)
     if min(args.gradient_heights) <= 10 or args.max_height <= 10:
         parser.error("Gradient heights must exceed the 10 m surface reference")
 

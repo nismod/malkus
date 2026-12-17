@@ -3,8 +3,8 @@ Animate cumulative return-period maps from a wind-footprint Zarr store.
 
 Example usage:
 $ pixi run python scripts/plot_rp_map_accumulation.py \
-    data/out/wind_fields/lesser-antilles_chaz_SSP585_UKESM1-0-LL_2010.zarr/ \
-    lesser-antilles.gif \
+    data/out/lesser-antilles/wind_footprints/chaz_SSP585_UKESM1-0-LL_2010.zarr \
+    data/out/lesser-antilles/rp_maps/wind/chaz_SSP585_UKESM1-0-LL_2010.gif \
     --return-periods 5 10 20 50 100 200 \
     --max-cpus 56 \
     --max-years 1000 \

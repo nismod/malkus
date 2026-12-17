@@ -31,6 +31,8 @@ from malkus.wind.levels import DEFAULT_GRADIENT_HEIGHT_M, DEFAULT_SURF_TO_GRAD, 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tracks", nargs="+", type=Path, help="Input track Parquet/GeoParquet files")
+    parser.add_argument("--name", help="Region name for regional outputs")
+    parser.add_argument("--output-dir", default="data/out", help="Output root for --name (default: data/out)")
     parser.add_argument("--quantity", choices=("wind", "pressure"), default="wind")
     parser.add_argument("--bbox", nargs=4, type=float, required=True, metavar=("WEST", "SOUTH", "EAST", "NORTH"))
     parser.add_argument("--search-radius-deg", type=float, help="Track search radius in degrees (wind default: 3)")
@@ -45,6 +47,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--return-periods", nargs="+", type=float, required=True, help="Positive unique return periods in years")
     parser.add_argument("--wind-fields", type=Path, help="Output wind-footprint Zarr store")
     parser.add_argument("--wind-timesteps", type=Path, help="Optional output surface-vector timestep Zarr store")
+    parser.add_argument("--save-wind-timeseries", action="store_true",
+                        help="Save surface-vector timesteps under the named region")
     parser.add_argument("--pressure-footprints", type=Path, help="Output pressure-footprint Zarr store in millibars")
     parser.add_argument("--pressure-basin", type=str.upper, choices=tuple(ENV_PRESSURE),
                         help="Basin for the regional environmental pressure")
@@ -54,8 +58,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         help=f"Surface-to-gradient multiplier Vgradient / Vsurface (default: 1/0.85 = {DEFAULT_SURF_TO_GRAD:g})")
     parser.add_argument("--gradient-height-m", type=float, default=DEFAULT_GRADIENT_HEIGHT_M,
                         help=f"Gradient-reference height in metres (default: {DEFAULT_GRADIENT_HEIGHT_M:g} m)")
-    parser.add_argument("--rp-maps", type=Path, required=True, help="Output return-period-map Zarr store")
-    parser.add_argument("--rp-geotiffs", type=Path, required=True, help="Output GeoTIFF directory")
+    parser.add_argument("--rp-maps", type=Path, help="Output return-period-map Zarr store")
+    parser.add_argument("--rp-geotiffs", type=Path, help="Output GeoTIFF directory")
     parser.add_argument("--max-cpus", type=int, default=1, help="Maximum worker processes (default: 1)")
     parser.add_argument("--batch-size", type=int, default=32, help="Events per worker batch (default: 32)")
     parser.add_argument("--interp-temp-freq", help="Fixed interpolation frequency, e.g. 1h or 30min (wind default: 1h)")
@@ -66,9 +70,37 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _set_output_paths(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    if args.save_wind_timeseries and (args.name is None or args.quantity != "wind"):
+        parser.error("--save-wind-timeseries requires a named wind run")
+    if args.name is not None:
+        if args.name in ("", ".", "..") or "/" in args.name:
+            parser.error("--name must be a single directory name")
+        if not args.output_dir:
+            parser.error("--output-dir must be nonempty")
+        region_dir = Path(args.output_dir) / args.name
+        stem = f"{args.source}_{args.scenario}_{args.gcm}_{args.epoch}"
+        if args.interp_temp_freq is not None:
+            stem = f"{stem}_{args.interp_temp_freq}"
+        store_name = f"{stem}.zarr"
+        map_dir = region_dir / "rp_maps" / args.quantity
+        args.rp_maps = args.rp_maps or map_dir / store_name
+        args.rp_geotiffs = args.rp_geotiffs or map_dir / stem
+        if args.quantity == "pressure":
+            args.pressure_footprints = args.pressure_footprints or region_dir / "pressure_footprints" / store_name
+        else:
+            args.wind_fields = args.wind_fields or region_dir / "wind_footprints" / store_name
+            if args.save_wind_timeseries:
+                args.wind_timesteps = args.wind_timesteps or region_dir / "wind_timeseries" / store_name
+
+    if args.rp_maps is None or args.rp_geotiffs is None:
+        parser.error("provide --name or explicit --rp-maps and --rp-geotiffs paths")
+
+
 def _parse_args() -> argparse.Namespace:
     parser = _build_parser()
     args = parser.parse_args()
+    _set_output_paths(args, parser)
     try:
         validate_surf_to_grad(args.surf_to_grad)
     except ValueError as error:

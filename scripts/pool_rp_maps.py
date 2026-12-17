@@ -15,8 +15,9 @@ def main() -> None:
     logging.basicConfig(format="%(levelname)s: %(message)s", level=logging.INFO)
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("input_root", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("input_dirs", nargs="+", type=Path, metavar="INPUT_DIR",
+                        help="Zarr store folders or folders containing Zarr stores directly")
+    parser.add_argument("output", type=Path, help="Output pool Zarr store")
     parser.add_argument("--quantity", choices=("wind", "pressure"), default="wind")
     parser.add_argument(
         "--epoch-before",
@@ -40,14 +41,26 @@ def main() -> None:
         and args.epoch_after >= args.epoch_before
     ):
         parser.error("--epoch-after must be less than --epoch-before")
+    paths = set()
+    for directory in args.input_dirs:
+        if not directory.is_dir():
+            parser.error(f"input folder does not exist or is not a directory: {directory}")
+        if directory.suffix == ".zarr":
+            paths.add(directory.resolve())
+        else:
+            paths.update(path.resolve() for path in directory.glob("*.zarr") if path.is_dir())
+
     selected = []
     variable = PRESSURE_VARIABLE if args.quantity == "pressure" else WIND_VARIABLE
-    for path in sorted(args.input_root.rglob("*.zarr")):
+    output = args.output.resolve()
+    for path in sorted(paths):
         try:
             maps = ReturnPeriodMapSet.open(path)
         except (KeyError, ValueError, OSError, TypeError) as error:
             logging.info("Skipping %s: not a return-period map (%s)", path, error)
             continue
+        if path == output:
+            parser.error(f"output would overwrite an input map store: {path}")
         if maps.data.name != variable:
             continue
         if args.epoch_before is not None or args.epoch_after is not None:

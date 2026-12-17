@@ -9,21 +9,26 @@
 # determine mean and IQR values across provided tracksets at each location and
 # return period.
 #
-# Set TRACK_ROOT or OUTPUT_DIR to use different input/output locations.
+# Set NAME and TRACK_ROOT to specify the region and input root.
+# OUTPUT_DIR overrides the default output root, data/out.
 # Set BBOX to four whitespace-separated coordinates: west south east north.
-# NAME, LAND_COVER, ROUGHNESS_MAPPING, MAX_CPUS, and INTERP_DIST_FACTOR can also
+# LAND_COVER, ROUGHNESS_MAPPING, MAX_CPUS, and INTERP_DIST_FACTOR can also
 # be overridden through environment variables.
 # INPUT_WIND_LEVEL defaults to surface.
 # SURF_TO_GRAD inherits Python's Vgradient / Vsurface default, 1 / 0.85.
 # GRADIENT_HEIGHT_M inherits Python's shared gradient-reference height.
 
 # Example usage:
-# $ NAME="mur" TRACK_ROOT="data/in/tracks/mur" BBOX="56.79 -20.84 58.37 -19.59" ./scripts/run_all_tracksets.sh
+# $ NAME=mur TRACK_ROOT=data/in/tracks/mur BBOX="56.79 -20.84 58.37 -19.59" ./scripts/run_all_tracksets.sh
 
 
 set -euo pipefail
 
-NAME="${NAME}"
+NAME="${NAME:-}"
+if [[ -z "$NAME" || "$NAME" == . || "$NAME" == .. || "$NAME" == */* ]]; then
+    echo "NAME must be a single directory name" >&2
+    exit 2
+fi
 TRACK_ROOT="${TRACK_ROOT}"
 BBOX_STRING="${BBOX}"
 read -r -a BBOX <<< "$BBOX_STRING"
@@ -39,6 +44,8 @@ GWA4_DIR="data/in/land_cover/gwa4_esa_world_cover_2021_50m"
 LAND_COVER="${LAND_COVER:-$GWA4_DIR/GWA4_ESA_WorldCover_2021_50m.tif}"
 ROUGHNESS_MAPPING="${ROUGHNESS_MAPPING:-$GWA4_DIR/land_cover_to_surface_roughness.csv}"
 OUTPUT_DIR="${OUTPUT_DIR:-data/out}"
+REGION_DIR="$OUTPUT_DIR/$NAME"
+RP_DIR="$REGION_DIR/rp_maps/wind"
 INPUT_WIND_LEVEL="${INPUT_WIND_LEVEL:-surface}"
 SURF_TO_GRAD="${SURF_TO_GRAD:-}"
 GRADIENT_HEIGHT_M="${GRADIENT_HEIGHT_M:-}"
@@ -67,12 +74,12 @@ while IFS= read -r -d '' tracks; do
         echo "Trackset folder is not canonical: $metadata_name" >&2
         exit 1
     fi
-    wind_fields="$OUTPUT_DIR/wind_fields/$NAME/$stem.zarr"
+    wind_footprints="$REGION_DIR/wind_footprints/$stem.zarr"
 
-    if [[ -e "$wind_fields" ]] && pixi run python -c \
+    if [[ -e "$wind_footprints" ]] && pixi run python -c \
         'import sys; from malkus import WindFootprintSet; sys.exit(0 if WindFootprintSet.open(sys.argv[1]).complete else 1)' \
-        "$wind_fields"; then
-        echo "Skipping $tracks: complete footprints already exist at $wind_fields"
+        "$wind_footprints"; then
+        echo "Skipping $tracks: complete footprints already exist at $wind_footprints"
         continue
     fi
 
@@ -92,10 +99,10 @@ while IFS= read -r -d '' tracks; do
         "${GRADIENT_HEIGHT_ARGS[@]}"
 done < <(find "$TRACK_ROOT" -type f -path '*/tracks.geoparquet' -print0 | sort -z)
 
-POOLED_RP_MAPS="$OUTPUT_DIR/hazard_maps/$NAME/pooled-contemporary.zarr"
-POOLED_RP_PLOTS="$OUTPUT_DIR/hazard_maps/$NAME/pooled-contemporary-plots"
+POOLED_RP_MAPS="$RP_DIR/pooled-contemporary.zarr"
+POOLED_RP_PLOTS="$RP_DIR/pooled-contemporary-plots"
 pixi run python scripts/pool_rp_maps.py \
-    "$OUTPUT_DIR/hazard_maps/$NAME" \
+    "$RP_DIR" \
     "$POOLED_RP_MAPS" \
     --epoch-before 2030 \
     --equal-source-weights
@@ -103,10 +110,10 @@ pixi run python scripts/plot_pooled_rp_maps.py \
     "$POOLED_RP_MAPS" \
     "$POOLED_RP_PLOTS"
 
-POOLED_RP_MAPS="$OUTPUT_DIR/hazard_maps/$NAME/pooled-future.zarr"
-POOLED_RP_PLOTS="$OUTPUT_DIR/hazard_maps/$NAME/pooled-future-plots"
+POOLED_RP_MAPS="$RP_DIR/pooled-future.zarr"
+POOLED_RP_PLOTS="$RP_DIR/pooled-future-plots"
 pixi run python scripts/pool_rp_maps.py \
-    "$OUTPUT_DIR/hazard_maps/$NAME" \
+    "$RP_DIR" \
     "$POOLED_RP_MAPS" \
     --epoch-after 2030 \
     --equal-source-weights

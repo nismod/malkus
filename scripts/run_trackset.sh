@@ -7,10 +7,11 @@ usage() {
 Usage: run_trackset.sh \
   --name NAME --bbox WEST SOUTH EAST NORTH \
   --grid-resolution RESOLUTION --return-periods PERIODS \
-  --max-cpus N --interp-dist-factor FACTOR --output-dir DIR \
+  --max-cpus N --interp-dist-factor FACTOR [--output-dir DIR] \
   --tracks PATH --land-cover PATH --roughness-mapping PATH
 
 --return-periods accepts a comma-separated list, for example: 5,10,20,50,100.
+--output-dir sets the output root (default: data/out). Products go under DIR/NAME.
 Optional: --input-wind-level surface|gradient --surf-to-grad FACTOR --gradient-height-m HEIGHT
 --surf-to-grad is Vgradient / Vsurface; default: 1/0.85 (approximately 1.17647).
 --gradient-height-m overrides the shared Python gradient-reference height, in metres.
@@ -23,7 +24,7 @@ GRID_RESOLUTION=""
 RETURN_PERIODS_CSV=""
 MAX_CPUS=""
 INTERP_DIST_FACTOR=""
-OUTPUT_DIR=""
+OUTPUT_DIR="data/out"
 TRACKS=""
 LAND_COVER=""
 ROUGHNESS_MAPPING=""
@@ -61,12 +62,21 @@ if [[ -n "$GRADIENT_HEIGHT_M" ]]; then
     GRADIENT_HEIGHT_ARGS=(--gradient-height-m "$GRADIENT_HEIGHT_M")
 fi
 
+if [[ -z "$OUTPUT_DIR" ]]; then
+    echo "--output-dir must be nonempty" >&2
+    usage >&2
+    exit 2
+fi
 if [[ -z "$NAME" || ${#BBOX[@]} -ne 4 || -z "$GRID_RESOLUTION" || \
       -z "$RETURN_PERIODS_CSV" || -z "$MAX_CPUS" || \
-      -z "$INTERP_DIST_FACTOR" || -z "$OUTPUT_DIR" || -z "$TRACKS" || \
+      -z "$INTERP_DIST_FACTOR" || -z "$TRACKS" || \
       -z "$LAND_COVER" || -z "$ROUGHNESS_MAPPING" ]]; then
-    echo "All arguments are required" >&2
+    echo "Missing required arguments" >&2
     usage >&2
+    exit 2
+fi
+if [[ "$NAME" == . || "$NAME" == .. || "$NAME" == */* ]]; then
+    echo "--name must be a single directory name" >&2
     exit 2
 fi
 
@@ -86,14 +96,11 @@ else
     exit 1
 fi
 
-# Templated output paths
 STEM="${SOURCE}_${SCENARIO}_${GCM}_${EPOCH}"
-WIND_FIELDS="$OUTPUT_DIR/wind_fields/$NAME/$STEM.zarr"
-WIND_TIMESTEPS="$OUTPUT_DIR/wind_timesteps/$NAME/$STEM.zarr"
-RP_STORE="$OUTPUT_DIR/hazard_maps/$NAME/$STEM.zarr"
-RP_GEOTIFFS="$OUTPUT_DIR/hazard_maps/$NAME/$STEM"
-TRACK_PLOTS="$OUTPUT_DIR/wind_fields/$NAME/${STEM}_track-plots"
-RP_ACCUMULATION="$OUTPUT_DIR/hazard_maps/$NAME/$STEM.gif"
+REGION_DIR="$OUTPUT_DIR/$NAME"
+WIND_FOOTPRINTS="$REGION_DIR/wind_footprints/$STEM.zarr"
+TRACK_PLOTS="$REGION_DIR/wind_footprints/${STEM}_track-plots"
+RP_DIR="$REGION_DIR/rp_maps/wind"
 
 pixi run python scripts/trackset_to_rp_maps.py \
     "$TRACKS" \
@@ -106,26 +113,26 @@ pixi run python scripts/trackset_to_rp_maps.py \
     --scenario "$SCENARIO" \
     --gcm "$GCM" \
     --epoch "$EPOCH" \
-    --wind-fields "$WIND_FIELDS" \
-    --wind-timesteps "$WIND_TIMESTEPS" \
+    --wind-fields "$WIND_FOOTPRINTS" \
+    --wind-timesteps "$REGION_DIR/wind_timeseries/$STEM.zarr" \
     --input-wind-level "$INPUT_WIND_LEVEL" \
     "${SURF_TO_GRAD_ARGS[@]}" \
     "${GRADIENT_HEIGHT_ARGS[@]}" \
-    --rp-maps "$RP_STORE" \
-    --rp-geotiffs "$RP_GEOTIFFS" \
+    --rp-maps "$RP_DIR/$STEM.zarr" \
+    --rp-geotiffs "$RP_DIR/$STEM" \
     --interp-dist-factor "$INTERP_DIST_FACTOR" \
     --max-cpus "$MAX_CPUS"
 
 pixi run python scripts/plot_track_footprints.py \
     "$TRACKS" \
-    "$WIND_FIELDS" \
+    "$WIND_FOOTPRINTS" \
     "$TRACK_PLOTS" \
     --most-intense \
     --max-tracks 100 \
     --max-cpus "$MAX_CPUS"
 
 pixi run python scripts/plot_rp_map_accumulation.py \
-    "$WIND_FIELDS" \
-    "$RP_ACCUMULATION" \
+    "$WIND_FOOTPRINTS" \
+    "$RP_DIR/$STEM.gif" \
     --return-periods "${RETURN_PERIODS[@]}" \
     --max-cpus "$MAX_CPUS"

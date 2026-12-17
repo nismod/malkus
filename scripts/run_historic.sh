@@ -18,7 +18,7 @@ Options:
   --grid-resolution DEGREES   Wind-grid resolution (default: 0.05)
   --return-periods PERIODS    Comma-separated return periods (default: 5,10,20)
   --max-cpus N               Maximum worker processes (default: 1)
-  --output-dir DIR           Output root (default: data/out/historic)
+  --output-dir DIR           Output root (default: data/out). Products go under DIR/NAME.
   --land-cover PATH          Land-cover raster (default: GWA4 ESA WorldCover 2021, 50 m)
   --roughness-mapping PATH   Roughness CSV (default: GWA4 mapping beside the raster)
   --input-wind-level LEVEL   surface or gradient (default: surface)
@@ -37,7 +37,7 @@ INTERP_TEMP_FREQ="1h"
 GRID_RESOLUTION="0.05"
 RETURN_PERIODS_CSV="5,10,20"
 MAX_CPUS="1"
-OUTPUT_DIR="data/out/historic"
+OUTPUT_DIR="data/out"
 GWA4_DIR="data/in/land_cover/gwa4_esa_world_cover_2021_50m"
 LAND_COVER="$GWA4_DIR/GWA4_ESA_WorldCover_2021_50m.tif"
 ROUGHNESS_MAPPING="$GWA4_DIR/land_cover_to_surface_roughness.csv"
@@ -80,6 +80,15 @@ if [[ -z "$NAME" || ${#BBOX[@]} -ne 4 ]]; then
     usage >&2
     exit 2
 fi
+if [[ "$NAME" == . || "$NAME" == .. || "$NAME" == */* ]]; then
+    echo "--name must be a single directory name" >&2
+    exit 2
+fi
+if [[ -z "$OUTPUT_DIR" ]]; then
+    echo "--output-dir must be nonempty" >&2
+    usage >&2
+    exit 2
+fi
 
 IFS=',' read -r -a RETURN_PERIODS <<< "$RETURN_PERIODS_CSV"
 TRACKSET_DIR="$(dirname "$TRACKS")"
@@ -98,12 +107,10 @@ fi
 
 # Include the temporal frequency so different interpolation runs have separate stores.
 STEM="ibtracs_${SCENARIO}_${GCM}_${EPOCH}_${INTERP_TEMP_FREQ}"
-WIND_FIELDS="$OUTPUT_DIR/wind_fields/$NAME/$STEM.zarr"
-WIND_TIMESTEPS="$OUTPUT_DIR/wind_timesteps/$NAME/$STEM.zarr"
-RP_STORE="$OUTPUT_DIR/hazard_maps/$NAME/$STEM.zarr"
-RP_GEOTIFFS="$OUTPUT_DIR/hazard_maps/$NAME/$STEM"
-TRACK_PLOTS="$OUTPUT_DIR/wind_fields/$NAME/${STEM}_track-plots"
-RP_ACCUMULATION="$OUTPUT_DIR/hazard_maps/$NAME/$STEM.gif"
+REGION_DIR="$OUTPUT_DIR/$NAME"
+WIND_FOOTPRINTS="$REGION_DIR/wind_footprints/$STEM.zarr"
+TRACK_PLOTS="$REGION_DIR/wind_footprints/${STEM}_track-plots"
+RP_DIR="$REGION_DIR/rp_maps/wind/historic"
 
 pixi run python scripts/trackset_to_rp_maps.py \
     "$TRACKS" \
@@ -116,26 +123,26 @@ pixi run python scripts/trackset_to_rp_maps.py \
     --scenario "$SCENARIO" \
     --gcm "$GCM" \
     --epoch "$EPOCH" \
-    --wind-fields "$WIND_FIELDS" \
-    --wind-timesteps "$WIND_TIMESTEPS" \
+    --wind-fields "$WIND_FOOTPRINTS" \
+    --wind-timesteps "$REGION_DIR/wind_timeseries/$STEM.zarr" \
     --input-wind-level "$INPUT_WIND_LEVEL" \
     "${SURF_TO_GRAD_ARGS[@]}" \
     "${GRADIENT_HEIGHT_ARGS[@]}" \
-    --rp-maps "$RP_STORE" \
-    --rp-geotiffs "$RP_GEOTIFFS" \
+    --rp-maps "$RP_DIR/$STEM.zarr" \
+    --rp-geotiffs "$RP_DIR/$STEM" \
     --interp-temp-freq "$INTERP_TEMP_FREQ" \
     --max-cpus "$MAX_CPUS"
 
 pixi run python scripts/plot_track_footprints.py \
     "$TRACKS" \
-    "$WIND_FIELDS" \
+    "$WIND_FOOTPRINTS" \
     "$TRACK_PLOTS" \
     --most-intense \
     --max-tracks 100 \
     --max-cpus "$MAX_CPUS"
 
 pixi run python scripts/plot_rp_map_accumulation.py \
-    "$WIND_FIELDS" \
-    "$RP_ACCUMULATION" \
+    "$WIND_FOOTPRINTS" \
+    "$RP_DIR/$STEM.gif" \
     --return-periods "${RETURN_PERIODS[@]}" \
     --max-cpus "$MAX_CPUS"

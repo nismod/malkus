@@ -9,8 +9,8 @@ Example usage:
 
 $ pixi run python scripts/plot_track_footprints.py \
     data/in/tracks/CHAZ_SSP-585_GCM-UKESM1-0-LL_epoch-2010/tracks.geoparquet \
-    data/out/wind_fields/lesser-antilles_chaz_SSP585_UKESM1-0-LL_2010.zarr/ \
-    data/out/wind_fields/lesser-antilles_chaz_SSP585_UKESM1-0-LL_2010_per-track \
+    data/out/lesser-antilles/wind_footprints/chaz_SSP585_UKESM1-0-LL_2010.zarr \
+    data/out/lesser-antilles/wind_footprints/chaz_SSP585_UKESM1-0-LL_2010_track-plots \
     --most-intense \
     --max-tracks 100 \
     --max-cpus 16

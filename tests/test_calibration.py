@@ -20,14 +20,15 @@ from malkus.wind.levels import DEFAULT_GRADIENT_HEIGHT_M, DEFAULT_SURF_TO_GRAD
 
 
 @pytest.fixture
-def calibration_cli(monkeypatch):
+def calibration_cli(monkeypatch, tmp_path):
     import runpy
 
     script = Path(__file__).resolve().parents[1] / "scripts/calibrate.py"
     parse_args = runpy.run_path(str(script))["parse_args"]
 
-    def parse(*options):
-        monkeypatch.setattr("sys.argv", [str(script), *options])
+    def parse(*options, output_dir=tmp_path):
+        output_args = [] if output_dir is None else ["--output-dir", str(output_dir)]
+        monkeypatch.setattr("sys.argv", [str(script), *output_args, *options])
         return parse_args()
 
     return parse
@@ -36,6 +37,18 @@ def calibration_cli(monkeypatch):
 def test_cli_uses_shared_calibration_defaults(calibration_cli):
     assert calibration_cli().settings == CalibrationSettings()
     assert CalibrationSettings().surf_to_grad == DEFAULT_SURF_TO_GRAD == 1 / 0.85
+
+
+def test_cli_requires_region_name_or_explicit_output_directory(calibration_cli, capsys):
+    with pytest.raises(SystemExit) as error:
+        calibration_cli(output_dir=None)
+    assert error.value.code == 2
+    assert "provide --name or an explicit --output-dir" in capsys.readouterr().err
+
+
+def test_cli_uses_supplied_name_in_default_output_directory(calibration_cli):
+    args = calibration_cli("--name", "jamaica", output_dir=None)
+    assert args.output_dir == Path("data/out/jamaica/calibration")
 
 
 def test_cli_observation_floor_changes_the_paired_sample(calibration_cli):

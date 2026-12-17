@@ -474,7 +474,7 @@ catalogue metadata. Run the shell runners from the repository root.
 | [run_trackset.sh](../scripts/run_trackset.sh) | Run a canonical trackset using spatial interpolation, then generate the same plotting products |
 | [run_all_tracksets.sh](../scripts/run_all_tracksets.sh) | Discover canonical catalogues, invoke the per-trackset runner, and pool contemporary/future maps |
 | [filter_tracksets_by_bbox.py](../scripts/filter_tracksets_by_bbox.py) | Write regional track catalogues using source inference and buffered bbox filtering |
-| [pool_rp_maps.py](../scripts/pool_rp_maps.py) | Discover and select map stores; optionally give each source family equal total weight |
+| [pool_rp_maps.py](../scripts/pool_rp_maps.py) | Select map stores from one or more input folders and optionally give each source family equal total weight |
 | [plot_track_footprints.py](../scripts/plot_track_footprints.py) | Plot an event footprint with a track overlay and storm name when available |
 | [plot_rp_map_accumulation.py](../scripts/plot_rp_map_accumulation.py) | Animate the change in return-period maps as catalogue years accumulate |
 | [plot_pooled_rp_maps.py](../scripts/plot_pooled_rp_maps.py) | Plot pooled means and interquartile ranges |
@@ -487,7 +487,9 @@ both products by default.
 
 `run_historic.sh` defaults to the global epoch-2020 IBTrACS catalogue, hourly
 sampling, a 0.05-degree grid, and return periods of 5, 10 and 20 years. It writes
-under `data/out/historic/` and includes frequency in product filenames.
+under `data/out/<name>/` by default and includes frequency in product filenames.
+The batch runner pools stores directly in `rp_maps/wind/`. Pass
+`rp_maps/wind/historic/` as another input folder to include historical maps.
 The canonical catalogue folder pattern is
 `source-{source}_epoch-{epoch}_scenario-{scenario}_gcm-{gcm}`; runners extract
 metadata from that name.

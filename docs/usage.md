@@ -50,8 +50,7 @@ tracks = TrackSet.read_parquet(
     bbox=bounds,
     search_radius_deg=3.0,
 )
-output_dir = Path("data/out/usage/lesser-antilles")
-output_dir.mkdir(parents=True, exist_ok=True)
+output_dir = Path("data/out/lesser-antilles")
 ```
 
 ## Create time-varying wind fields
@@ -67,7 +66,7 @@ roughness = SurfaceRoughness(
     land_cover_path="data/in/land_cover/glob_cover_2009/GLOBCOVER_L4_200901_200912_V2.3.tif",
     mapping_path="data/in/land_cover/glob_cover_2009/land_cover_to_surface_roughness.csv",
 )
-wind_timesteps = initialize_wind_fields(output_dir / "wind-timesteps.zarr", tracks, grid)
+wind_timesteps = initialize_wind_fields(output_dir / "wind_timeseries/example.zarr", tracks, grid)
 wind_footprints = compute_winds(
     tracks,
     grid,
@@ -82,7 +81,7 @@ in m/s on `(time, lat, lon)`, with a separate UTC time axis for each event.
 Open the store and select a track ID to inspect one event.
 
 ```python
-wind_timesteps = WindFieldSet.open(output_dir / "wind-timesteps.zarr")
+wind_timesteps = WindFieldSet.open(output_dir / "wind_timeseries/example.zarr")
 event = wind_timesteps.get_event(wind_timesteps.event_ids[0])
 ```
 
@@ -107,13 +106,14 @@ To derive and save footprints from a complete timestep store, use
 ```python
 from malkus import compute_footprints, initialize_wind_footprints
 
-footprint_store = initialize_wind_footprints(output_dir / "wind-footprints.zarr", tracks, grid)
+footprint_store = initialize_wind_footprints(output_dir / "wind_footprints/example.zarr", tracks, grid)
 wind_footprints = compute_footprints(wind_timesteps, output=footprint_store)
 ```
 
 Reopen saved footprints with `WindFootprintSet.open(path)`. In the map CLI,
-`--wind-fields` names the footprint store and `--wind-timesteps` saves the
-vectors to a separate store. [Map CLI](../scripts/trackset_to_rp_maps.py)
+use `--name NAME --save-wind-timeseries` to save vectors to the region's
+`wind_timeseries` directory. Use `--wind-fields` or `--wind-timesteps` to specify
+an explicit footprint or vector store. [Map CLI](../scripts/trackset_to_rp_maps.py)
 
 ## Create wind return-period maps
 
@@ -129,9 +129,9 @@ from malkus import return_period_maps
 wind_maps = return_period_maps(
     wind_footprints,
     [5, 10, 20],
-    output=output_dir / "wind-return-periods.zarr",
+    output=output_dir / "rp_maps/wind/example.zarr",
 )
-wind_maps.write_geotiffs(output_dir / "wind-geotiffs")
+wind_maps.write_geotiffs(output_dir / "rp_maps/wind/usage")
 ```
 
 ## Create pressure return-period maps
@@ -154,15 +154,15 @@ from malkus import compute_pressures, initialize_pressure_footprints
 pressure_footprints = compute_pressures(
     tracks,
     grid,
-    output=initialize_pressure_footprints(output_dir / "pressure-footprints.zarr", tracks, grid),
+    output=initialize_pressure_footprints(output_dir / "pressure_footprints/example.zarr", tracks, grid),
 )
 pressure_maps = return_period_maps(
     pressure_footprints,
     [5, 10, 20],
     background_basin="NA",
-    output=output_dir / "pressure-return-periods.zarr",
+    output=output_dir / "rp_maps/pressure/example.zarr",
 )
-pressure_maps.write_geotiffs(output_dir / "pressure-geotiffs")
+pressure_maps.write_geotiffs(output_dir / "rp_maps/pressure/usage")
 ```
 
 To resume pressure footprints, open the store with `PressureFootprintSet.open`
@@ -176,32 +176,26 @@ track search buffer.
 
 ```bash
 tracks=data/in/tracks/global/source-ibtracs_epoch-2020_scenario-none_gcm-none/tracks.geoparquet
-output_dir=data/out/usage/lesser-antilles-pressure-cli
-
 pixi run python scripts/trackset_to_rp_maps.py "$tracks" \
-  --quantity pressure \
+  --name lesser-antilles --quantity pressure \
   --source ibtracs --epoch 2020 --scenario none --gcm none \
   --bbox -65 10 -58 20 --search-radius-deg 3 \
   --grid-resolution-deg 0.05 --pressure-basin NA \
-  --return-periods 5 10 20 \
-  --pressure-footprints "$output_dir/footprints.zarr" \
-  --rp-maps "$output_dir/return-periods.zarr" \
-  --rp-geotiffs "$output_dir/geotiffs"
+  --return-periods 5 10 20
 ```
 
 For prefiltered tracks, use `--regional-tracks --year-bounds FIRST LAST` in place
 of `--search-radius-deg`. Use `--pressure-background-pa` to supply an explicit
-background. To pool pressure maps, pass `--quantity pressure` to the pooling
-script. [Pooling CLI](../scripts/pool_rp_maps.py)
+background.
 
 ## Calibrate wind gradient height
 
 The calibration uses hourly model winds from regional IBTrACS tracks and NOAA
-ISD airport observations. The defaults select Lesser Antilles storm passages
-and write results to `data/out/calibration/lesser-antilles/`.
+ISD airport observations. The example uses the Lesser Antilles input tracks
+and bounds and writes to `data/out/lesser-antilles/calibration/`.
 
 ```bash
-pixi run python scripts/calibrate.py
+pixi run python scripts/calibrate.py --name lesser-antilles
 ```
 
 Set the sample selection with `--max-distance-km`, `--window-hours`,
@@ -216,5 +210,5 @@ calibration directory.
 
 ```bash
 pixi run python scripts/plot_calibration.py \
-  data/out/calibration/lesser-antilles --run-sensitivity
+  data/out/lesser-antilles/calibration --run-sensitivity
 ```

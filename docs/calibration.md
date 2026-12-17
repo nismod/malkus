@@ -9,7 +9,7 @@ We vary the gradient height while calculating residuals between modelled and obs
 Run from the repository root after `pixi install`:
 
 ```bash
-pixi run python scripts/calibrate.py
+pixi run python scripts/calibrate.py --name lesser-antilles
 ```
 
 The defaults use the Lesser Antilles IBTrACS catalogue, bbox
@@ -33,7 +33,7 @@ and used when replaying that run for plotting.
 For example, exclude observed winds below 2 m/s:
 
 ```bash
-pixi run python scripts/calibrate.py --observation-floor-ms 2
+pixi run python scripts/calibrate.py --name lesser-antilles --observation-floor-ms 2
 ```
 
 The observation floor must be finite and positive because the fit uses log
@@ -45,11 +45,11 @@ log ratio of matched window maxima. The hourly mean is the default primary
 response; to use peaks as the primary response:
 
 ```bash
-pixi run python scripts/calibrate.py --response peak
+pixi run python scripts/calibrate.py --name lesser-antilles --response peak
 ```
 
-Use `--tracks`, `--bbox`, `--land-cover`, `--roughness-mapping`, `--cache-dir`
-and `--output-dir` to change inputs and destinations. `--surf-to-grad`
+Use `--tracks`, `--bbox`, `--land-cover`, `--roughness-mapping`, and `--cache-dir`
+to change inputs. `--surf-to-grad`
 overrides the surface-to-gradient multiplier $V_g/V_s$, which must be finite
 and at least one. The shared wind default is stored as `1 / 0.85` in
 [`wind/levels.py`](../src/malkus/wind/levels.py). Surface rotational vmax is
@@ -63,7 +63,7 @@ A different height scan can be requested with:
 ```bash
 pixi run python scripts/calibrate.py \
   --h-values 10 18 50 100 500 1000 2000 5000 10000 \
-  --output-dir data/out/calibration/wider-height-scan
+  --output-dir data/out/lesser-antilles/calibration/wider-height-scan
 ```
 
 ## Observations and wind sampling
@@ -147,7 +147,8 @@ surface-to-gradient multiplier default of `1 / 0.85`.
 
 ## Results
 
-Results default to `data/out/calibration/lesser-antilles/`:
+Supply `--name` to write to `data/out/<name>/calibration/`, or set
+`--output-dir` to the full destination.
 
 | File | Contents |
 |---|---|
@@ -169,13 +170,13 @@ Generate all diagnostics, including sensitivity fits for plot 5:
 
 ```bash
 pixi run python scripts/plot_calibration.py \
-  data/out/calibration/lesser-antilles --run-sensitivity
+  data/out/lesser-antilles/calibration --run-sensitivity
 ```
 
 Subsequent plotting reuses the saved sensitivity tables:
 
 ```bash
-pixi run python scripts/plot_calibration.py data/out/calibration/lesser-antilles
+pixi run python scripts/plot_calibration.py data/out/lesser-antilles/calibration
 ```
 
 Plots use the specified calibration directory. `--case-dir` explicitly selects

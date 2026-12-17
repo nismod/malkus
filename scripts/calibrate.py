@@ -55,8 +55,19 @@ def parse_args():
     parser.add_argument("--response", choices=["mean", "peak"], default="mean",
                         help="Primary calibration response (both are fitted; default: mean)")
     parser.add_argument("--cache-dir", type=Path, default=Path("data/in/observations/noaa-isd"))
-    parser.add_argument("--output-dir", type=Path, default=Path("data/out/calibration/lesser-antilles"))
+    parser.add_argument("--name", help="Region name for results under data/out/NAME/calibration")
+    parser.add_argument("--output-dir", help="Full destination for calibration results")
     args = parser.parse_args()
+    if args.output_dir is None:
+        if args.name is None:
+            parser.error("provide --name or an explicit --output-dir")
+        if args.name in ("", ".", "..") or "/" in args.name:
+            parser.error("--name must be a single directory name")
+        args.output_dir = Path("data/out") / args.name / "calibration"
+    else:
+        if not args.output_dir:
+            parser.error("--output-dir must be nonempty")
+        args.output_dir = Path(args.output_dir)
     heights = np.asarray(args.h_values if args.h_values is not None else np.geomspace(10, 2000, 21))
     heights = np.unique(heights)
     if len(heights) < 2 or not np.isfinite(heights).all() or (heights < 10).any():
