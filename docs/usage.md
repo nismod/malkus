@@ -188,6 +188,28 @@ For prefiltered tracks, use `--regional-tracks --year-bounds FIRST LAST` in plac
 of `--search-radius-deg`. Use `--pressure-background-pa` to supply an explicit
 background.
 
+## Download Weather Underground station observations
+
+Set `WU_API_KEY` in your terminal to an authorized Weather Underground API key.
+The script searches each supplied bounding box for personal weather stations.
+It uses the latest local global IBTrACS catalogue, or the one supplied with
+`--tracks`, and requests each station's local dates when a storm was within
+`--radius` kilometres (500 by default). It interpolates between consecutive
+fixes up to 12 hours apart. Repeat `--bbox` to select separate areas, such as
+Réunion and Rodrigues. Use `--discover-only` to list stations, `--station-id`
+to limit them, and `--start` or `--end` to limit the dates.
+[Station search API](https://www.wunderground.com/pws-api/utility/search/near)
+[Station history API](https://developer.weather.com/docs/openapi/pws-historical-2-0/get-v2-pws-history-all)
+
+```bash
+pixi run python scripts/fetch_weather_underground.py --name reunion-rodrigues \
+  --bbox 55.15 -21.45 55.88 -20.81 \
+  --bbox 63.30 -19.83 63.53 -19.62
+```
+
+The archive name determines the directory. This command uses
+`data/in/observations/weather-underground/reunion-rodrigues/`.
+
 ## Calibrate wind gradient height
 
 The calibration uses hourly model winds from regional IBTrACS tracks and NOAA
