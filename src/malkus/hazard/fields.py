@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass
 from functools import cached_property, partial
 import hashlib
+from itertools import islice
 import logging
 import multiprocessing as mp
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from tqdm import tqdm
 import xarray as xr
 import zarr
 
@@ -43,6 +45,7 @@ from .footprint import (
 VECTOR_VARIABLES = ("u_east_ms", "v_north_ms")
 FIELD_FORMAT = "surface_vectors_v1"
 logger = logging.getLogger(__name__)
+_WIND_WORKER: Callable | None = None
 
 
 @dataclass(frozen=True)
@@ -176,6 +179,7 @@ def compute_winds(
     n_workers: int = 1,
     batch_size: int = 32,
     resume: bool = False,
+    show_progress: bool = False,
 ) -> WindFootprintSet:
     """Compute maximum-speed footprints, optionally saving surface vectors.
 
@@ -185,6 +189,8 @@ def compute_winds(
     Gradient-profile rotation and background share one surface scale factor.
     With resume=True, completed outputs are reused and incomplete events are
     regenerated. Completed timesteps can supply missing footprints.
+    In parallel, batch_size bounds the number of outstanding events per worker.
+    Set show_progress=True to display completed and reused storms.
     """
 
     _check_worker_counts(n_workers, batch_size)
@@ -253,32 +259,61 @@ def compute_winds(
         timestep_path=None if timestep_output is None else timestep_output.path,
         footprint_path=None if output is None else output.path,
     )
+    reused = footprint_done if timestep_output is None else footprint_done & timestep_done
     jobs = (
         (event_id, track, footprint_indices.get(event_id), timestep_indices.get(event_id),
          event_id in footprint_done, event_id in timestep_done)
         for event_id, track in trackset.iter_tracks()
-        if not (event_id in footprint_done and (timestep_output is None or event_id in timestep_done))
+        if event_id not in reused
     )
-    maxima = []
-    # map preserves input order, including when executor workers finish out of order.
-    def collect(results):
-        for event_id, maximum in results:
+    maxima = {}
+    remaining = len(event_ids) - len(reused)
+    with tqdm(
+        total=len(event_ids), initial=len(reused), desc="Evaluating wind fields",
+        unit="storm", mininterval=1.0, disable=not show_progress,
+    ) as progress:
+        def collect(event_id, maximum):
             if timestep_root is not None:
                 timestep_root["computed"][timestep_indices[event_id]] = True
             if footprint_root is not None:
                 footprint_root["computed"][footprint_indices[event_id]] = True
             else:
-                maxima.append(maximum)
+                maxima[event_id] = maximum
+            progress.update()
 
-    if n_workers == 1:
-        collect(map(worker, jobs))
-    else:
-        with ProcessPoolExecutor(max_workers=n_workers, mp_context=mp.get_context("spawn")) as executor:
-            collect(executor.map(worker, jobs, chunksize=batch_size))
+        if n_workers == 1:
+            for result in map(worker, jobs):
+                collect(*result)
+        elif remaining:
+            workers = min(n_workers, remaining)
+            with ProcessPoolExecutor(
+                max_workers=workers, mp_context=mp.get_context("spawn"),
+                initializer=_initialize_wind_worker, initargs=(worker,),
+            ) as executor:
+                queue_size = min(remaining, workers * batch_size)
+                pending = {executor.submit(_run_wind_job, job) for job in islice(jobs, queue_size)}
+                while pending:
+                    completed, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in completed:
+                        collect(*future.result())
+                    pending.update(executor.submit(_run_wind_job, job) for job in islice(jobs, len(completed)))
     if output is not None:
         return output
-    array = np.stack(maxima) if maxima else np.empty((0, *grid.shape), dtype=np.float32)
+    array = np.stack([maxima[event_id] for event_id in event_ids]) if maxima else np.empty(
+        (0, *grid.shape), dtype=np.float32,
+    )
     return WindFootprintSet(dataset=_footprint_dataset(array, event_ids, years, grid, attrs=provenance))
+
+
+def _initialize_wind_worker(worker: Callable) -> None:
+    # Send the grid and roughness arrays once per process.
+    global _WIND_WORKER
+    _WIND_WORKER = worker
+
+
+def _run_wind_job(job):
+    assert _WIND_WORKER is not None
+    return _WIND_WORKER(job)
 
 
 def _compute_event(

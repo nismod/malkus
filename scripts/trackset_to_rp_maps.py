@@ -61,7 +61,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--rp-maps", type=Path, help="Output return-period-map Zarr store")
     parser.add_argument("--rp-geotiffs", type=Path, help="Output GeoTIFF directory")
     parser.add_argument("--max-cpus", type=int, default=1, help="Maximum worker processes (default: 1)")
-    parser.add_argument("--batch-size", type=int, default=32, help="Events per worker batch (default: 32)")
+    parser.add_argument("--batch-size", type=int, default=32,
+                        help="Queued events per wind worker or events per pressure worker batch (default: 32)")
     parser.add_argument("--interp-temp-freq", help="Fixed interpolation frequency, e.g. 1h or 30min (wind default: 1h)")
     parser.add_argument("--interp-dist-factor", type=float,
                         help="Adaptive spacing as a multiple of local RMW (pressure default: 0.3)")
@@ -235,6 +236,7 @@ def _compute_wind_footprints(args, trackset, grid, **compute_kwargs) -> WindFoot
         timestep_output=timesteps,
         interpolation_frequency=args.interp_temp_freq or "1h",
         resume=True,
+        show_progress=True,
         **compute_kwargs,
     )
 

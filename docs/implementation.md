@@ -263,7 +263,7 @@ The internal call sequence is:
 
 ~~~text
 compute_winds
-  map / ProcessPoolExecutor.map
+  map / ProcessPoolExecutor.submit
     _compute_event
       interpolate_track + derive_track_motion
       _iter_surface_vectors              yield each timestep's u, v
@@ -278,9 +278,11 @@ point-specific roughness factors to the evaluator. Points outside the evaluation
 radius retain zero vectors. Its default cutoff is 1,000 km.
 
 With `n_workers=1`, events run through Python's `map` in the calling process.
-Larger values use `ProcessPoolExecutor.map` with the `spawn` context and
-`chunksize=batch_size` (default 32). Each worker processes complete events.
-The parent records completion after successful worker results return.
+Larger values use a process pool with the `spawn` context. Each worker
+processes complete events, with up to `batch_size` outstanding events per worker
+(default 32). The parent records each storm's completion as its result arrives.
+Use `show_progress=True` to display a storm progress bar. The map CLI enables
+the bar for wind runs and counts reused storms at startup.
 
 For application scripts using multiprocessing, put the orchestration call
 behind `if __name__ == "__main__":`. Custom profile functions passed to workers

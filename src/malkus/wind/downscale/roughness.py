@@ -45,7 +45,7 @@ def roughness_from_land_cover(
     values follow ``grid.shape`` in south-to-north latitude order.
     """
 
-    logger.info("Building surface roughness map from %s on a %d × %d grid at %g° resolution",
+    logger.info("Roughness map from %s on a %d × %d grid at %g°",
                 land_cover_path, grid.nlat, grid.nlon, grid.resolution)
     mapping = pd.read_csv(mapping_path, comment="#")
     missing_columns = ROUGHNESS_MAPPING_COLUMNS.difference(mapping.columns)
