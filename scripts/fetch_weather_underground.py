@@ -4,17 +4,19 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 import fcntl
 import gzip
-from itertools import product
+from itertools import islice, product
 import json
 import logging
 import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
@@ -37,6 +39,7 @@ from malkus.wind.interpolate import MAX_INTERPOLATION_GAP
 API_ROOT = "https://api.weather.com"
 IBTRACS_ROOT = Path("data/in/tracks/global")
 EARTH_RADIUS_KM = 6371.0
+DISCOVERY_STEP_DEG = 0.18
 OUTPUT_ROOT = Path("data/in/observations/weather-underground")
 STATION_ID = re.compile(r"[A-Z0-9_-]+")
 RETRYABLE = {408, 429, 500, 502, 503, 504}
@@ -56,6 +59,24 @@ REPORT_SCHEMA = pa.schema([
     *((column, pa.float64()) for column in WIND_COLUMNS),
 ])
 logger = logging.getLogger(__name__)
+
+DISCOVERY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS searches (
+    search TEXT PRIMARY KEY,
+    completed_queries INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stations (
+    search TEXT NOT NULL,
+    station_id TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    PRIMARY KEY (search, station_id)
+);
+CREATE TABLE IF NOT EXISTS timezones (
+    geocode TEXT PRIMARY KEY,
+    timezone TEXT NOT NULL
+);
+"""
 
 
 class WeatherAPI:
@@ -110,35 +131,62 @@ class WeatherAPI:
             logger.warning("%s. Retrying in %.1f seconds", message, backoff)
 
 
-def discover_stations(api: WeatherAPI, bboxes: list[tuple[float, ...]]) -> dict[str, tuple[float, float]]:
-    """Sample the boxes with overlapping nearest-station queries."""
+def nearby_stations(api: WeatherAPI, lat: float, lon: float, bbox: tuple[float, ...]) -> list[tuple[str, float, float]]:
+    payload = api.get("/v3/location/near", geocode=f"{lat:.5f},{lon:.5f}", product="pws")
+    if payload is None:
+        return []
+    west, south, east, north = bbox
+    try:
+        location = payload["location"]
+        ids = location["stationId"]
+        lats = location["latitude"]
+        lons = location["longitude"]
+        rows = [(ids, lats, lons)] if isinstance(ids, str) else zip(ids, lats, lons, strict=True)
+        return [
+            (station, station_lat, station_lon)
+            for station, station_lat, station_lon in rows
+            if isinstance(station, str) and STATION_ID.fullmatch(station)
+            and station_lat is not None and station_lon is not None
+            and south <= station_lat <= north and west <= station_lon <= east
+        ]
+    except (KeyError, TypeError, ValueError):
+        raise RuntimeError("Unexpected response from the PWS station search") from None
+
+
+def discover_stations(
+    api: WeatherAPI, bboxes: list[tuple[float, ...]], cache: sqlite3.Connection, *, refresh: bool = False,
+) -> dict[str, tuple[float, float]]:
+    """Save each completed search query and its station locations together."""
+
     stations = {}
-    for west, south, east, north in bboxes:
-        n_lon = 1 + math.ceil((east - west) / 0.18)
-        n_lat = 1 + math.ceil((north - south) / 0.18)
-        logger.info("Searching bbox %s for stations (%s queries)", (west, south, east, north), n_lon * n_lat)
-        for lat, lon in product(np.linspace(south, north, n_lat), np.linspace(west, east, n_lon)):
-            payload = api.get("/v3/location/near", geocode=f"{lat:.5f},{lon:.5f}", product="pws")
-            if payload is None:
-                continue
-            try:
-                location = payload["location"]
-                ids = location["stationId"]
-                lats = location["latitude"]
-                lons = location["longitude"]
-                rows = [(ids, lats, lons)] if isinstance(ids, str) else zip(ids, lats, lons, strict=True)
-                for station, station_lat, station_lon in rows:
-                    if (
-                        isinstance(station, str)
-                        and STATION_ID.fullmatch(station)
-                        and station_lat is not None
-                        and station_lon is not None
-                        and south <= station_lat <= north
-                        and west <= station_lon <= east
-                    ):
-                        stations[station] = station_lat, station_lon
-            except (KeyError, TypeError, ValueError):
-                raise RuntimeError("Unexpected response from the PWS station search") from None
+    searches = [(bbox, json.dumps([bbox, DISCOVERY_STEP_DEG])) for bbox in bboxes]
+    if refresh:
+        with cache:
+            cache.executemany("DELETE FROM stations WHERE search = ?", ((key,) for _, key in searches))
+            cache.executemany("DELETE FROM searches WHERE search = ?", ((key,) for _, key in searches))
+    for bbox, key in searches:
+        west, south, east, north = bbox
+        n_lon = 1 + math.ceil((east - west) / DISCOVERY_STEP_DEG)
+        n_lat = 1 + math.ceil((north - south) / DISCOVERY_STEP_DEG)
+        total = n_lon * n_lat
+        saved = cache.execute("SELECT completed_queries FROM searches WHERE search = ?", (key,)).fetchone()
+        completed = 0 if saved is None else saved[0]
+        if completed == total:
+            logger.info("Using cached station discovery for bbox %s (%s queries)", bbox, total)
+        else:
+            logger.info("Searching bbox %s for stations (%s of %s queries cached)", bbox, completed, total)
+            grid = product(np.linspace(south, north, n_lat), np.linspace(west, east, n_lon))
+            remaining = islice(grid, completed, None)
+            with tqdm(remaining, initial=completed, total=total, desc="Discovering stations",
+                      unit="query", disable=None) as progress:
+                for count, (lat, lon) in enumerate(progress, start=completed + 1):
+                    found = nearby_stations(api, lat, lon, bbox)
+                    with cache:
+                        cache.executemany("INSERT OR REPLACE INTO stations VALUES (?, ?, ?, ?)",
+                                          ((key, station, y, x) for station, y, x in found))
+                        cache.execute("INSERT OR REPLACE INTO searches VALUES (?, ?)", (key, count))
+        rows = cache.execute("SELECT station_id, lat, lon FROM stations WHERE search = ?", (key,))
+        stations.update((station, (lat, lon)) for station, lat, lon in rows)
     return stations
 
 
@@ -201,25 +249,33 @@ def passage_windows(
     return windows
 
 
-def station_timezone(api: WeatherAPI, station: str, lat: float, lon: float) -> ZoneInfo:
-    payload = api.get("/v3/location/point", geocode=f"{lat:.6f},{lon:.6f}", language="en-US")
+def station_timezone(api: WeatherAPI, station: str, lat: float, lon: float, cache: sqlite3.Connection) -> ZoneInfo:
+    geocode = f"{lat:.6f},{lon:.6f}"
+    saved = cache.execute("SELECT timezone FROM timezones WHERE geocode = ?", (geocode,)).fetchone()
+    if saved is not None:
+        return ZoneInfo(saved[0])
+    payload = api.get("/v3/location/point", geocode=geocode, language="en-US")
     try:
-        return ZoneInfo(payload["location"]["ianaTimeZone"])
-    except (KeyError, TypeError, ValueError):
+        zone = ZoneInfo(payload["location"]["ianaTimeZone"])
+    except (KeyError, TypeError, ValueError, ZoneInfoNotFoundError):
         raise RuntimeError(f"No time zone found for {station}. Supply --timezone.") from None
+    with cache:
+        cache.execute("INSERT INTO timezones VALUES (?, ?)", (geocode, zone.key))
+    return zone
 
 
 def schedule_history(
     api: WeatherAPI, stations: dict[str, tuple[float, float]], tracks: TrackSet, radius_km: float,
     timezone: ZoneInfo | None, start: date | None, end: date | None,
+    cache: sqlite3.Connection,
 ) -> dict[str, dict[date, set[str]]]:
     schedule = {}
     for station, (lat, lon) in sorted(stations.items()):
         windows = passage_windows(tracks, lat, lon, radius_km)
         if not windows:
-            logger.info("%s: no IBTrACS passages within %g km", station, radius_km)
+            logger.debug("%s: no IBTrACS passages within %g km", station, radius_km)
             continue
-        zone = timezone or station_timezone(api, station, lat, lon)
+        zone = timezone or station_timezone(api, station, lat, lon, cache)
         days = {}
         for event, first, last in windows:
             first_day = first.tz_convert(zone).date()
@@ -231,8 +287,8 @@ def schedule_history(
             for offset in range((last_day - first_day).days + 1):
                 days.setdefault(first_day + timedelta(days=offset), set()).add(event)
         events = set().union(*days.values())
-        logger.info("%s (%s): %s storms within %g km, %s station-days",
-                    station, zone, len(events), radius_km, len(days))
+        logger.debug("%s (%s): %s storms within %g km, %s station-days",
+                     station, zone, len(events), radius_km, len(days))
         if days:
             schedule[station] = days
     return schedule
@@ -245,8 +301,10 @@ def fetch_history(api: WeatherAPI, schedule: dict[str, dict[date, set[str]]], ca
         station_dir.mkdir(parents=True, exist_ok=True)
         pending = [(day, station_dir / f"{day.isoformat()}.json.gz") for day in sorted(days)]
         pending = [(day, path) for day, path in pending if not path.is_file()]
-        logger.info("%s: skipping %s cached dates, requesting %s", station, len(days) - len(pending), len(pending))
+        logger.debug("%s: skipping %s cached dates, requesting %s", station, len(days) - len(pending), len(pending))
         downloads.extend((station, day, path) for day, path in pending)
+    station_days = sum(map(len, schedule.values()))
+    logger.info("Skipping %s cached station-days, requesting %s", station_days - len(downloads), len(downloads))
     if not downloads:
         return
 
@@ -262,7 +320,7 @@ def fetch_history(api: WeatherAPI, schedule: dict[str, dict[date, set[str]]], ca
             records = [] if payload is None else payload.get("observations")
             if not isinstance(records, list):
                 raise RuntimeError(f"Unexpected PWS history response for {station} on {day}")
-            with TemporaryDirectory(dir=station_dir) as temporary:
+            with TemporaryDirectory(dir=destination.parent) as temporary:
                 staged = Path(temporary) / destination.name
                 with gzip.open(staged, "wt", encoding="utf-8") as output:
                     json.dump(records, output)
@@ -319,20 +377,49 @@ def export_archive(cache: Path, output: Path, bboxes: list[tuple[float, ...]]) -
     logger.info("Wrote %s observations from %s stations to %s", report_count, len(stations), output)
 
 
+def write_fetch_args(
+    output: Path, args: argparse.Namespace, bboxes: list[tuple[float, ...]],
+    tracks_path: Path | None, station_ids: set[str],
+) -> None:
+    settings = {
+        "name": args.name,
+        "output_dir": str(output.resolve()),
+        "bbox": bboxes,
+        "discovery_step_deg": DISCOVERY_STEP_DEG,
+        "radius_km": args.radius,
+        "tracks": str(tracks_path.resolve()) if tracks_path is not None else None,
+        "station_ids": sorted(station_ids),
+        "start": args.start.isoformat() if args.start is not None else None,
+        "end": args.end.isoformat() if args.end is not None else None,
+        "timezone": args.timezone,
+        "delay_seconds": args.delay,
+        "discover_only": args.discover_only,
+        "refresh_stations": args.refresh_stations,
+    }
+    path = output / "fetch-args.json"
+    with TemporaryDirectory(dir=output) as temporary:
+        staged = Path(temporary) / path.name
+        staged.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+        staged.replace(path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, epilog="Reads an authorized key from WU_API_KEY.")
     parser.add_argument("--name", required=True, help=f"Location directory under {OUTPUT_ROOT}")
     parser.add_argument("--bbox", nargs=4, type=float, action="append", required=True,
                         metavar=("WEST", "SOUTH", "EAST", "NORTH"), help="Station search bounds. Repeat for separate areas.")
-    parser.add_argument("--radius", type=float, default=200.0, help="Maximum distance from a station in km (default: 500)")
+    parser.add_argument("--radius", type=float, default=200.0,
+                        help="Maximum distance from a station in km (default: %(default)g)")
     parser.add_argument("--tracks", type=Path, help="IBTrACS Parquet file (default: latest global IBTrACS catalogue)")
     parser.add_argument("--discover-only", action="store_true", help="List nearby PWS station IDs without downloading history")
+    parser.add_argument("--refresh-stations", action="store_true", help="Repeat station discovery for the supplied bounds")
     parser.add_argument("--station-id", action="append", help="Limit the result to a discovered PWS ID. Repeat for multiple stations.")
     parser.add_argument("--start", type=date.fromisoformat, help="Earliest station-local date to include (YYYY-MM-DD)")
     parser.add_argument("--end", type=date.fromisoformat, help="Latest station-local date to include (YYYY-MM-DD)")
     parser.add_argument("--timezone", help="Use this IANA time zone for all stations (default: look up each station)")
     parser.add_argument("--output-dir", type=Path, help=f"Override {OUTPUT_ROOT}/NAME")
-    parser.add_argument("--delay", type=float, default=0.5, help="Minimum seconds between API requests (default: 1)")
+    parser.add_argument("--delay", type=float, default=0.1,
+                        help="Minimum seconds between API request starts (default: %(default)g)")
     args = parser.parse_args()
     if args.name in ("", ".", "..") or "/" in args.name:
         parser.error("--name must be a single directory name")
@@ -360,35 +447,47 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     api = WeatherAPI(key, args.delay)
     try:
-        stations = discover_stations(api, bboxes)
-        if station_ids:
-            for station in sorted(station_ids - stations.keys()):
-                logger.warning("%s was not returned by station discovery", station)
-            stations = {station: position for station, position in stations.items() if station in station_ids}
-        if not stations:
-            logger.info("No stations matched the requested bounds and station IDs")
-            return
-        logger.info("Found %s stations", len(stations))
-        for station, (lat, lon) in sorted(stations.items()):
-            logger.info("%s at %.5f, %.5f", station, lat, lon)
-        if args.discover_only:
-            return
-
-        tracks_path = args.tracks or latest_ibtracs()
-        tracks = TrackSet.read_parquet(tracks_path, source="ibtracs")
-        logger.info("Loaded %s IBTrACS storms from %s", len(tracks.track_ids), tracks_path)
-        schedule = schedule_history(api, stations, tracks, args.radius, timezone, args.start, args.end)
-        logger.info("Planned %s station-days across %s stations", sum(map(len, schedule.values())), len(schedule))
-
+        tracks_path = args.tracks
+        if tracks_path is None and not args.discover_only:
+            tracks_path = latest_ibtracs()
         output = args.output_dir or OUTPUT_ROOT / args.name
         output.mkdir(parents=True, exist_ok=True)
         logger.info("Using archive %s", output)
         with (output / ".fetch.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            write_fetch_args(output, args, bboxes, tracks_path, station_ids)
+            with closing(sqlite3.connect(output / "station-discovery.sqlite3")) as discovery:
+                discovery.executescript(DISCOVERY_SCHEMA)
+                stations = discover_stations(api, bboxes, discovery, refresh=args.refresh_stations)
+                if station_ids:
+                    for station in sorted(station_ids - stations.keys()):
+                        logger.debug("%s was not returned by station discovery", station)
+                    stations = {station: position for station, position in stations.items() if station in station_ids}
+                if not stations:
+                    logger.info("No stations matched the requested bounds and station IDs")
+                    return
+                logger.info("Found %s stations", len(stations))
+                if args.discover_only:
+                    print("station_id\tlatitude\tlongitude")
+                    for station, (lat, lon) in sorted(stations.items()):
+                        print(f"{station}\t{lat:.5f}\t{lon:.5f}")
+                    return
+                for station, (lat, lon) in sorted(stations.items()):
+                    logger.debug("%s at %.5f, %.5f", station, lat, lon)
+
+                tracks = TrackSet.read_parquet(tracks_path, source="ibtracs")
+                logger.info("Loaded %s IBTrACS storms from %s", len(tracks.track_ids), tracks_path)
+                schedule = schedule_history(
+                    api, stations, tracks, args.radius, timezone, args.start, args.end, discovery,
+                )
+            logger.info("Planned %s station-days across %s stations", sum(map(len, schedule.values())), len(schedule))
             cache = output / "station-days"
             fetch_history(api, schedule, cache)
             if cache.is_dir():
                 export_archive(cache, output, bboxes)
+    except KeyboardInterrupt:
+        logger.info("Fetch interrupted. Rerun the command to resume.")
+        raise SystemExit(130) from None
     except RuntimeError as error:
         raise SystemExit(str(error)) from None
 
