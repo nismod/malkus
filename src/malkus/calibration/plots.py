@@ -9,15 +9,14 @@ from urllib.parse import quote
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.colors import LinearSegmentedColormap, LogNorm, TwoSlopeNorm
-from matplotlib.font_manager import FontProperties
+from matplotlib.colors import LogNorm
 from matplotlib.lines import Line2D
-from matplotlib.textpath import TextPath
 from matplotlib.ticker import FuncFormatter, LogLocator, MaxNLocator, NullFormatter
 import numpy as np
 import pandas as pd
 
 from malkus.tracks.trackset import TrackSet
+from malkus.wind.plotting import plot_station_event_matrix
 
 from .diagnostics import CalibrationCase
 from .height import PAIR, StationWindModel, fit_bias, match_observations, random_effects
@@ -400,62 +399,11 @@ def residual_matrix(case, output):
         name = names.iloc[0] if len(names) else "Unnamed"
         event_labels.append(f"{name} {starts[event].year}\n{event}")
 
-    values = matrix.to_numpy()
-    limit = max(float(np.nanmax(np.abs(values))), 0.1)
-    norm = TwoSlopeNorm(vmin=-limit, vcenter=0, vmax=limit)
-    cmap = LinearSegmentedColormap.from_list("purple_white_red", ["#762a83", "#f7f7f7", "#b2182b"])
-    cmap.set_bad("#e6e6e6")
-    cell_inches = 0.22
-    width, height = matrix.shape[1] * cell_inches, matrix.shape[0] * cell_inches
-    label_width = max(TextPath((0, 0), label, size=6).get_extents().width for label in station_labels) / 72
-    country_font = FontProperties(size=6.5, weight="bold")
-    country_width = max(TextPath((0, 0), label, prop=country_font).get_extents().width
-                        for label in stations.country.unique()) / 72
-    left = label_width + country_width + 0.65
-    fig_width, fig_height = left + width + 1.0, height + 2.1
-    fig = plt.figure(figsize=(fig_width, fig_height))
-    ax = fig.add_axes([left / fig_width, 0.5 / fig_height, width / fig_width, height / fig_height])
-    mesh = ax.imshow(np.ma.masked_invalid(values), cmap=cmap, norm=norm, interpolation="nearest", aspect="equal")
-    ax.set_xticks(np.arange(len(event_labels)), event_labels, rotation=90, fontsize=6, va="bottom")
-    ax.xaxis.tick_top()
-    ax.set_yticks(np.arange(len(station_labels)), station_labels, fontsize=6)
-    ax.tick_params(length=0, pad=4)
-    ax.grid(False)
-    ax.set_xticks(np.arange(matrix.shape[1] + 1) - 0.5, minor=True)
-    ax.set_yticks(np.arange(matrix.shape[0] + 1) - 0.5, minor=True)
-    ax.grid(which="minor", color="white", linewidth=0.35)
-    ax.tick_params(which="minor", bottom=False, top=False, left=False)
-    group_x = -(label_width + 0.18) / width
-    offset = 0
-    for country, group in stations.groupby("country", sort=False):
-        stop = offset + len(group)
-        ax.plot([group_x + 0.04 / width, group_x, group_x, group_x + 0.04 / width],
-                [offset - 0.5, offset - 0.5, stop - 0.5, stop - 0.5],
-                transform=ax.get_yaxis_transform(), color="#777777", lw=0.6, clip_on=False)
-        ax.text(group_x - 0.08 / width, (offset + stop - 1) / 2, country,
-                transform=ax.get_yaxis_transform(), ha="right", va="center",
-                fontproperties=country_font, clip_on=False)
-        if offset:
-            ax.axhline(offset - 0.5, color="#888888", lw=0.65)
-        offset = stop
-    ax.text(group_x - 0.08 / width, -0.8, "Country / territory",
-            transform=ax.get_yaxis_transform(), ha="right", va="bottom", fontsize=6.5)
-    for row, col in np.argwhere(np.isfinite(values)):
-        value = values[row, col]
-        rounded = round(float(value), 1)
-        label = f"{rounded if rounded else 0.0:.1f}"
-        ax.text(col, row, label, ha="center", va="center", fontsize=5.5,
-                color="white" if abs(value) > 0.65 * limit else "#222222")
-    colour_ax = fig.add_axes([(left + width + 0.18) / fig_width, 0.5 / fig_height,
-                             0.12 / fig_width, height / fig_height])
-    colourbar = fig.colorbar(mesh, cax=colour_ax)
-    colourbar.set_label("Collapsed log(modelled / observed)", fontsize=8)
-    colourbar.ax.tick_params(labelsize=7)
-    fig.suptitle(f"8 · Station–event residual matrix · {case.primary_response} response\n{case.diagnostic_label}",
-                 x=(left + width / 2) / fig_width, y=1 - 0.08 / fig_height, fontsize=10)
-    fig.text(left / fig_width, 0.14 / fig_height,
-             "Purple: underprediction · Red: overprediction · Blank: no retained pair · Values rounded to 1 decimal place",
-             fontsize=7)
+    fig = plot_station_event_matrix(
+        matrix, stations.country, station_labels, event_labels,
+        title=f"8 · Station–event residual matrix · {case.primary_response} response\n{case.diagnostic_label}",
+        colorbar_label="Collapsed log(modelled / observed)",
+    )
     _save(fig, output, "08_residual_matrix")
 
 
