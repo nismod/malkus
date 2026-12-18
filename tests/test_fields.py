@@ -48,6 +48,35 @@ def test_timestep_roundtrip_has_independent_time_axes(tmp_path, multi_trackset, 
     assert maps.data.attrs["profile_wind_level"] == "gradient"
 
 
+def test_station_winds_use_grid_schema_and_leave_unsampled_cells_missing(tmp_path, track_frame, grid):
+    from scripts.trackset_to_station_winds import _write_events
+
+    tracks = TrackSet(track_frame(), source="iris")
+    event_id, track = next(tracks.iter_tracks())
+    cell_ids = np.array([0, grid.nlon + 1])
+    fields = initialize_wind_fields(tmp_path / "stations.zarr", tracks, grid, sampled_cell_ids=cell_ids)
+    vectors = np.broadcast_to([[0.0, 3.0], [0.0, 4.0]], (len(track), 2, 2)).astype(np.float32)
+    lat_index, lon_index = np.unravel_index(cell_ids, grid.shape)
+    _write_events(
+        fields, [(event_id, track["time_utc"], track["year"].iloc[0], vectors)],
+        lat_index=lat_index, lon_index=lon_index,
+    )
+
+    reopened = WindFieldSet.open(fields.path)
+    reopened.require_complete()
+    np.testing.assert_array_equal(reopened.sampled_cell_ids, cell_ids)
+    with reopened.get_event(event_id) as event:
+        for component, name in enumerate(fields_module.VECTOR_VARIABLES):
+            assert event[name].dims == ("time", "lat", "lon")
+            values = event[name].isel(
+                lat=xr.DataArray(lat_index, dims="cell"), lon=xr.DataArray(lon_index, dims="cell"),
+            )
+            np.testing.assert_array_equal(values, vectors[:, component])
+            assert event[name].isel(lat=0, lon=1).isnull().all()
+    with pytest.raises(ValueError, match="full-grid"):
+        compute_footprints(reopened)
+
+
 def test_footprint_uses_maximum_instantaneous_magnitude(multi_trackset, grid, tmp_path):
     fields = initialize_wind_fields(tmp_path / "vectors.zarr", multi_trackset(), grid)
     compute_winds(multi_trackset(), grid, timestep_output=fields)

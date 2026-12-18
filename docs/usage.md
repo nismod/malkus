@@ -210,6 +210,26 @@ pixi run python scripts/fetch_weather_underground.py --name reunion-rodrigues \
 The archive name determines the directory. This command uses
 `data/in/observations/weather-underground/reunion-rodrigues/`.
 
+## Run a station-only IBTrACS hindcast
+
+Pass `--station-observations` to `scripts/run_historic.sh` to save surface wind
+vectors at the grid cells nearest usable Weather Underground report coordinates.
+The hindcast uses the regional grid resolution and land-cover downscaling, and
+saves every model timestep for the selected IBTrACS storms at those cells.
+The Zarr store uses the same `WindFieldSet` schema as a full-grid run. It writes
+chunks only for the selected cells, and reads at other cells return `NaN`.
+
+```bash
+scripts/run_historic.sh --name mascarenes \
+  --tracks data/in/tracks/global/source-ibtracs_epoch-2026_scenario-none_gcm-none/tracks.geoparquet \
+  --bbox 54.228516 -22.217920 64.973145 -18.333669 \
+  --grid-resolution 0.00309 \
+  --interp-temp-freq 5min \
+  --gradient-height-m 118.8414223113122 \
+  --max-cpus 8 \
+  --station-observations data/in/observations/weather-underground
+```
+
 ## Calibrate wind gradient height
 
 The calibration uses hourly model winds from regional IBTrACS tracks and NOAA

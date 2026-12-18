@@ -243,6 +243,8 @@ def compute_footprints(
 
     if not isinstance(fields, WindFieldSet):
         raise TypeError("fields must be a WindFieldSet of surface timesteps")
+    if fields.sampled_cell_ids is not None:
+        raise ValueError("Wind footprints require a full-grid timestep store")
     fields.require_complete()
     source = fields.data
     root = None

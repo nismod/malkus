@@ -40,3 +40,9 @@ def test_land_cover_mapping_is_averaged_onto_grid(tmp_path):
     assert roughness[1, 0] == 0.1
     assert np.isfinite(factors).all()
     np.testing.assert_allclose(factors, power_law_scale_factors(roughness, z2=DEFAULT_GRADIENT_HEIGHT_M))
+
+    finer_grid = RegularGrid.from_bbox((0, 0, 2, 2), 2 / 3)
+    cells = (np.array([2, 0, 1]), np.array([1, 0, 2]))
+    full_factors = surface_roughness_factors(raster_path, mapping_path, finer_grid)
+    cell_factors = surface_roughness_factors(raster_path, mapping_path, finer_grid, cells=cells)
+    np.testing.assert_array_equal(cell_factors, full_factors[cells])

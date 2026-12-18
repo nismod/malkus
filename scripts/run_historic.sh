@@ -19,6 +19,7 @@ Options:
   --return-periods PERIODS    Comma-separated return periods (default: 5,10,20)
   --max-cpus N               Maximum worker processes (default: 1)
   --output-dir DIR           Output root (default: data/out). Products go under DIR/NAME.
+  --station-observations DIR Save only winds at cells with Weather Underground reports under DIR
   --land-cover PATH          Land-cover raster (default: GWA4 ESA WorldCover 2021, 50 m)
   --roughness-mapping PATH   Roughness CSV (default: GWA4 mapping beside the raster)
   --input-wind-level LEVEL   surface or gradient (default: surface)
@@ -44,6 +45,7 @@ ROUGHNESS_MAPPING="$GWA4_DIR/land_cover_to_surface_roughness.csv"
 INPUT_WIND_LEVEL="surface"
 SURF_TO_GRAD=""  # Omit the option to inherit Python's DEFAULT_SURF_TO_GRAD = 1 / 0.85.
 GRADIENT_HEIGHT_M=""  # Inherit DEFAULT_GRADIENT_HEIGHT_M unless overridden.
+STATION_OBSERVATIONS=""
 
 while (($#)); do
     case "$1" in
@@ -60,6 +62,7 @@ while (($#)); do
         --input-wind-level) INPUT_WIND_LEVEL="$2"; shift 2 ;;
         --surf-to-grad) SURF_TO_GRAD="$2"; shift 2 ;;
         --gradient-height-m) GRADIENT_HEIGHT_M="$2"; shift 2 ;;
+        --station-observations) STATION_OBSERVATIONS="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -108,6 +111,26 @@ fi
 # Include the temporal frequency so different interpolation runs have separate stores.
 STEM="ibtracs_${SCENARIO}_${GCM}_${EPOCH}_${INTERP_TEMP_FREQ}"
 REGION_DIR="$OUTPUT_DIR/$NAME"
+
+if [[ -n "$STATION_OBSERVATIONS" ]]; then
+    exec pixi run python scripts/trackset_to_station_winds.py \
+        "$TRACKS" \
+        --station-observations "$STATION_OBSERVATIONS" \
+        --output "$REGION_DIR/wind_timeseries/${STEM}_stations.zarr" \
+        --land-cover "$LAND_COVER" \
+        --roughness-mapping "$ROUGHNESS_MAPPING" \
+        --bbox "${BBOX[@]}" \
+        --grid-resolution-deg "$GRID_RESOLUTION" \
+        --scenario "$SCENARIO" \
+        --gcm "$GCM" \
+        --epoch "$EPOCH" \
+        --input-wind-level "$INPUT_WIND_LEVEL" \
+        "${SURF_TO_GRAD_ARGS[@]}" \
+        "${GRADIENT_HEIGHT_ARGS[@]}" \
+        --interp-temp-freq "$INTERP_TEMP_FREQ" \
+        --max-cpus "$MAX_CPUS"
+fi
+
 WIND_FOOTPRINTS="$REGION_DIR/wind_footprints/$STEM.zarr"
 TRACK_PLOTS="$REGION_DIR/wind_footprints/${STEM}_track-plots"
 RP_DIR="$REGION_DIR/rp_maps/wind/historic"

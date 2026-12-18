@@ -38,15 +38,28 @@ def roughness_from_land_cover(
     land_cover_path: str | Path,
     mapping_path: str | Path,
     grid: RegularGrid,
+    *,
+    cells: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> np.ndarray:
     """Map land cover classes to roughness and average it onto ``grid``.
 
     Read and average source pixels one destination tile at a time. Returned
-    values follow ``grid.shape`` in south-to-north latitude order.
+    values follow ``grid.shape`` in south-to-north latitude order. If given,
+    ``cells`` supplies paired latitude and longitude indices in the requested order.
     """
 
-    logger.info("Roughness map from %s on a %d × %d grid at %g°",
-                land_cover_path, grid.nlat, grid.nlon, grid.resolution)
+    if cells is None:
+        logger.info("Roughness map from %s on a %d × %d grid at %g°",
+                    land_cover_path, grid.nlat, grid.nlon, grid.resolution)
+    else:
+        lat_indices, lon_indices = map(np.asarray, cells)
+        if (lat_indices.ndim != 1 or lat_indices.shape != lon_indices.shape
+                or lat_indices.dtype.kind not in "iu" or lon_indices.dtype.kind not in "iu"
+                or (lat_indices < 0).any() or (lat_indices >= grid.nlat).any()
+                or (lon_indices < 0).any() or (lon_indices >= grid.nlon).any()):
+            raise ValueError("Requested cells must be paired integer indices inside the grid")
+        logger.info("Roughness from %s for %d cells at %g°",
+                    land_cover_path, len(lat_indices), grid.resolution)
     mapping = pd.read_csv(mapping_path, comment="#")
     missing_columns = ROUGHNESS_MAPPING_COLUMNS.difference(mapping.columns)
     if missing_columns:
@@ -72,6 +85,15 @@ def roughness_from_land_cover(
         if (west >= source.bounds.right or east <= source.bounds.left
                 or south >= source.bounds.top or north <= source.bounds.bottom):
             raise ValueError("Target grid does not overlap the land-cover raster")
+
+        if cells is not None:
+            # Raster rows start at the north edge while grid indices start at the south.
+            rows = grid.nlat - 1 - lat_indices
+            return np.asarray([
+                _average_tile(source, class_to_roughness, windows.Window(int(col), int(row), 1, 1),
+                              destination_transform)[0, 0]
+                for row, col in zip(rows, lon_indices, strict=True)
+            ], dtype=np.float32)
 
         destination = np.empty(grid.shape, dtype=np.float32)
         tile_cols = max(1, int(SOURCE_TILE_SIDE * source.res[0] / grid.resolution))
@@ -129,10 +151,11 @@ def surface_roughness_factors(
     *,
     surface_height_m: float = 10.0,
     gradient_height_m: float = DEFAULT_GRADIENT_HEIGHT_M,
+    cells: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> np.ndarray:
     """Return grid-aligned factors for downscaling gradient winds to the surface."""
 
-    roughness = roughness_from_land_cover(land_cover_path, mapping_path, grid)
+    roughness = roughness_from_land_cover(land_cover_path, mapping_path, grid, cells=cells)
     return power_law_scale_factors(roughness, surface_height_m, gradient_height_m)
 
 
@@ -156,11 +179,12 @@ class SurfaceRoughness:
         self.surface_height_m = surface_height_m
         self.gradient_height_m = gradient_height_m
 
-    def __call__(self, grid: RegularGrid) -> np.ndarray:
+    def __call__(self, grid: RegularGrid, *, cells: tuple[np.ndarray, np.ndarray] | None = None) -> np.ndarray:
         return surface_roughness_factors(
             self.land_cover_path,
             self.mapping_path,
             grid,
             surface_height_m=self.surface_height_m,
             gradient_height_m=self.gradient_height_m,
+            cells=cells,
         )

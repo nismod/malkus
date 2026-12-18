@@ -54,6 +54,7 @@ class WindFieldSet:
 
     The root dataset is an event/year/completion catalogue. Event vectors have
     dimensions (time, lat, lon) in indexed groups, allowing arbitrary track IDs.
+    Stores sampled at selected cells use NaN for unsampled vectors.
     """
 
     path: Path
@@ -90,6 +91,13 @@ class WindFieldSet:
     @cached_property
     def grid(self) -> RegularGrid:
         return _grid_from_dataset(self.data)
+
+    @cached_property
+    def sampled_cell_ids(self) -> np.ndarray | None:
+        """Return sampled flat grid indices, or None for a full grid."""
+
+        cell_ids = self.data.attrs.get("sampled_cell_ids")
+        return None if cell_ids is None else np.asarray(cell_ids, dtype=np.int64)
 
     @cached_property
     def _event_indices(self) -> dict[str, int]:
@@ -138,10 +146,18 @@ def initialize_wind_fields(
     grid: RegularGrid,
     *,
     metadata: dict[str, Any] | None = None,
+    sampled_cell_ids: np.ndarray | None = None,
 ) -> WindFieldSet:
-    """Create a new timestep store without replacing an existing store."""
+    """Create a new timestep store, optionally declaring a subset of sampled cells."""
 
     event_ids, years = _event_metadata(trackset)
+    attrs = {**trackset.footprint_metadata, **(metadata or {})}
+    if sampled_cell_ids is not None:
+        cell_ids = np.asarray(sampled_cell_ids)
+        if (cell_ids.ndim != 1 or not len(cell_ids) or cell_ids.dtype.kind not in "iu"
+                or (cell_ids < 0).any() or (cell_ids >= grid.nlat * grid.nlon).any()):
+            raise ValueError("Sampled cell IDs must be nonempty, one-dimensional grid indices")
+        attrs["sampled_cell_ids"] = np.unique(cell_ids).tolist()
     data = xr.Dataset(
         {"computed": ("event", np.zeros(len(event_ids), dtype=bool))},
         coords={
@@ -149,7 +165,7 @@ def initialize_wind_fields(
             "lat": grid.lats, "lon": grid.lons,
         },
         attrs={
-            **trackset.footprint_metadata, **(metadata or {}),
+            **attrs,
             "wind_field_format": FIELD_FORMAT,
             "input_wind_level": trackset.wind_level.value,
             "grid_resolution_deg": grid.resolution,
@@ -237,6 +253,8 @@ def compute_winds(
         raise ValueError("output must be an initialized Zarr WindFootprintSet")
     if timestep_output is not None and not isinstance(timestep_output, WindFieldSet):
         raise ValueError("timestep_output must be an initialized Zarr WindFieldSet")
+    if timestep_output is not None and timestep_output.sampled_cell_ids is not None:
+        raise ValueError("Wind footprint computation requires a full-grid timestep store")
     if output is not None and timestep_output is not None and Path(output.path).resolve() == Path(timestep_output.path).resolve():
         raise ValueError("Footprints and timesteps must use different output paths")
 
@@ -316,6 +334,27 @@ def _run_wind_job(job):
     return _WIND_WORKER(job)
 
 
+def _initialize_event_vectors(
+    root: zarr.Group, index: int, event_id: str, grid: RegularGrid, *,
+    time_utc: pd.Series | pd.DatetimeIndex, year: int, attrs: dict[str, Any], sampled: bool = False,
+) -> zarr.Group:
+    times = pd.DatetimeIndex(time_utc).as_unit("ns").asi8
+    group = root["events"].create_group(str(index), overwrite=True)
+    group.attrs.update({**attrs, "track_id": str(event_id), "year": int(year)})
+    _write_coordinate(group, "time", times, ["time"])
+    group["time"].attrs.update({"units": "nanoseconds since 1970-01-01", "calendar": "proleptic_gregorian", "timezone": "UTC"})
+    _write_coordinate(group, "lat", grid.lats, ["lat"])
+    _write_coordinate(group, "lon", grid.lons, ["lon"])
+    chunks = (len(times), 1, 1) if sampled else (1, min(grid.nlat, 256), min(grid.nlon, 256))
+    for name in VECTOR_VARIABLES:
+        array = group.create_dataset(
+            name, shape=(len(times), *grid.shape), chunks=chunks,
+            dtype="float32", fill_value=np.nan if sampled else 0.0,
+        )
+        array.attrs.update({"_ARRAY_DIMENSIONS": ["time", "lat", "lon"], "units": "m s-1"})
+    return group
+
+
 def _compute_event(
     job: tuple[str, pd.DataFrame, int | None, int | None, bool, bool], *,
     grid: RegularGrid, factors: np.ndarray | None, attrs: dict[str, Any],
@@ -332,21 +371,11 @@ def _compute_event(
         ))
         group = None
         if timestep_path is not None:
-            times = pd.DatetimeIndex(track["time_utc"]).tz_convert("UTC").tz_localize(None).to_numpy(dtype="datetime64[ns]")
-            parent = zarr.open_group(timestep_path, mode="r+")["events"]
-            group = parent.create_group(str(timestep_index), overwrite=True)
-            group.attrs.update({**attrs, "track_id": str(event_id), "year": int(track["year"].iloc[0])})
-            _write_coordinate(group, "time", times.astype(np.int64), ["time"])
-            group["time"].attrs.update({"units": "nanoseconds since 1970-01-01", "calendar": "proleptic_gregorian", "timezone": "UTC"})
-            _write_coordinate(group, "lat", grid.lats, ["lat"])
-            _write_coordinate(group, "lon", grid.lons, ["lon"])
-            for name in VECTOR_VARIABLES:
-                array = group.create_dataset(
-                    name, shape=(len(times), *grid.shape),
-                    chunks=(1, min(grid.nlat, 256), min(grid.nlon, 256)),
-                    dtype="float32", fill_value=0.0,
-                )
-                array.attrs.update({"_ARRAY_DIMENSIONS": ["time", "lat", "lon"], "units": "m s-1"})
+            root = zarr.open_group(timestep_path, mode="r+")
+            group = _initialize_event_vectors(
+                root, timestep_index, event_id, grid,
+                time_utc=track["time_utc"], year=track["year"].iloc[0], attrs=attrs,
+            )
         maximum = np.zeros(grid.shape, dtype=np.float32)
         for timestep, (u, v) in enumerate(_iter_surface_vectors(track, grid.flat_points, evaluator, factors, evaluation_radius_m)):
             u, v = u.reshape(grid.shape), v.reshape(grid.shape)
