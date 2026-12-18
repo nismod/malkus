@@ -177,7 +177,7 @@ def main() -> None:
         parser.error("fps must be between 0.01 and 100")
 
     fields = WindFieldSet.open(args.input)
-    if fields.sampled_cell_ids is not None:
+    if fields.is_point:
         parser.error("Wind field animation requires a full-grid timestep store")
     if args.event_id is None:
         if args.output.exists() and not args.output.is_dir():

@@ -11,7 +11,7 @@ from malkus import RegularGrid, TrackSet, compute_winds, initialize_wind_fields
 from malkus.calibration import isd
 from malkus.calibration.height import (
     StationWindModel, collapse_responses, common_sample,
-    fit_bias, match_observations, station_roughness, zero_bias_height,
+    fit_bias, match_observations, zero_bias_height,
     random_effects,
 )
 from malkus.calibration.settings import CalibrationSettings
@@ -147,10 +147,8 @@ def test_point_winds_match_saved_grid_vectors_and_do_not_interpolate_failures(tr
     z0[1, 2] = 0.5
     stations = pd.DataFrame({
         "station_id": ["a", "b"], "lat": [grid.lats[0], grid.lats[1]],
-        "lon": [grid.lons[0], grid.lons[2]],
+        "lon": [grid.lons[0], grid.lons[2]], "roughness_length_m": [z0[0, 0], z0[1, 2]],
     })
-    stations = station_roughness(stations, grid, z0)
-    assert stations.roughness_length_m.tolist() == [0.03, 0.5]
     tracks = TrackSet(track_frame(), source="iris")
     model = StationWindModel.from_trackset(tracks, stations)
     vectors = model.vectors(DEFAULT_GRADIENT_HEIGHT_M)

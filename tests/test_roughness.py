@@ -4,7 +4,8 @@ import rasterio
 from rasterio.transform import from_bounds
 
 from malkus import RegularGrid, surface_roughness_factors
-from malkus.wind.downscale.roughness import power_law_scale_factors, roughness_from_land_cover
+from malkus.hazard.grid.grid import PointCloud
+from malkus.wind.downscale.roughness import power_law_scale_factors, roughness_at_points, roughness_from_land_cover
 from malkus.wind.levels import DEFAULT_GRADIENT_HEIGHT_M
 
 
@@ -46,3 +47,7 @@ def test_land_cover_mapping_is_averaged_onto_grid(tmp_path):
     full_factors = surface_roughness_factors(raster_path, mapping_path, finer_grid)
     cell_factors = surface_roughness_factors(raster_path, mapping_path, finer_grid, cells=cells)
     np.testing.assert_array_equal(cell_factors, full_factors[cells])
+
+    points = PointCloud(np.array([0.75, 0.9]), np.array([0.5, 0.5]))
+    centred = roughness_at_points(raster_path, mapping_path, points, width_deg=0.4)
+    np.testing.assert_allclose(centred, [0.0003, 0.75 * 0.0003 + 0.25 * 0.1])

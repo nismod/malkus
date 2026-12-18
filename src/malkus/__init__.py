@@ -7,8 +7,8 @@ from .hazard.footprint import (
     initialize_pressure_footprints,
     initialize_wind_footprints,
 )
-from .hazard.fields import WindFieldSet, compute_winds, initialize_wind_fields
-from .hazard.grid.grid import RegularGrid
+from .hazard.fields import WindFieldSet, compute_point_winds, compute_winds, initialize_point_wind_fields, initialize_wind_fields
+from .hazard.grid.grid import PointCloud, RegularGrid
 from .hazard.pressure import compute_pressures
 from .hazard.rp_map import ReturnPeriodMapSet, pool_return_period_maps, return_period_maps
 from .tracks.trackset import TrackSet
@@ -23,6 +23,7 @@ __all__ = [
     "TrackSource",
     "WindSpeedReference",
     "RegularGrid",
+    "PointCloud",
     "PressureFootprintSet",
     "WindFootprintSet",
     "WindFieldSet",
@@ -32,6 +33,7 @@ __all__ = [
     "SurfaceRoughness",
     "compute_pressures",
     "compute_winds",
+    "compute_point_winds",
     "compute_footprints",
     "evaluate_at_points",
     "evaluate_pressure_at_points",
@@ -39,6 +41,7 @@ __all__ = [
     "initialize_pressure_footprints",
     "initialize_wind_footprints",
     "initialize_wind_fields",
+    "initialize_point_wind_fields",
     "pool_return_period_maps",
     "return_period_maps",
     "surface_roughness_factors",

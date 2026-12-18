@@ -7,10 +7,10 @@ import pandas as pd
 import rasterio
 from rasterio import windows
 from rasterio.enums import Resampling
-from rasterio.transform import from_bounds
+from rasterio.transform import from_bounds, from_origin
 from rasterio.warp import reproject
 
-from malkus.hazard.grid.grid import RegularGrid
+from malkus.hazard.grid.grid import PointCloud, RegularGrid
 from malkus.wind.levels import DEFAULT_GRADIENT_HEIGHT_M
 
 
@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 ROUGHNESS_MAPPING_COLUMNS = frozenset({"land_cover_category_id", "roughness_length_m"})
 SOURCE_TILE_SIDE = 2048
 GDAL_CACHE_BYTES = 64 * 1024**2
+DEFAULT_POINT_ROUGHNESS_WIDTH_DEG = 10 / 3600
 
 
 def power_law_scale_factors(
@@ -60,28 +61,13 @@ def roughness_from_land_cover(
             raise ValueError("Requested cells must be paired integer indices inside the grid")
         logger.info("Roughness from %s for %d cells at %g°",
                     land_cover_path, len(lat_indices), grid.resolution)
-    mapping = pd.read_csv(mapping_path, comment="#")
-    missing_columns = ROUGHNESS_MAPPING_COLUMNS.difference(mapping.columns)
-    if missing_columns:
-        raise ValueError(f"Roughness mapping is missing columns: {sorted(missing_columns)}")
-    if mapping["land_cover_category_id"].duplicated().any():
-        raise ValueError("Roughness mapping has duplicate land-cover class IDs")
-    class_to_roughness = dict(
-        zip(mapping["land_cover_category_id"].astype(int), mapping["roughness_length_m"])
-    )
-    if not np.isfinite(np.asarray(list(class_to_roughness.values()), dtype=float)).all() or any(
-        value <= 0 for value in class_to_roughness.values()
-    ):
-        raise ValueError("Roughness mapping values must be finite and positive")
+    class_to_roughness = _read_roughness_mapping(mapping_path)
 
     west, south, east, north = grid.bbox
     destination_transform = from_bounds(west, south, east, north, grid.nlon, grid.nlat)
 
     with rasterio.Env(GDAL_CACHEMAX=GDAL_CACHE_BYTES), rasterio.open(land_cover_path) as source:
-        if source.crs is None:
-            raise ValueError("Land-cover raster must define a CRS")
-        if source.crs.to_epsg() != 4326:
-            raise ValueError("Land-cover preparation requires an EPSG:4326 raster")
+        _validate_land_cover_crs(source)
         if (west >= source.bounds.right or east <= source.bounds.left
                 or south >= source.bounds.top or north <= source.bounds.bottom):
             raise ValueError("Target grid does not overlap the land-cover raster")
@@ -106,6 +92,48 @@ def roughness_from_land_cover(
 
     # Raster row order is north-to-south; RegularGrid coordinates are ascending.
     return np.flipud(destination)
+
+
+def roughness_at_points(
+    land_cover_path: str | Path, mapping_path: str | Path, points: PointCloud, *, width_deg: float,
+) -> np.ndarray:
+    """Average mapped roughness over a square centred on each point."""
+
+    if not np.isfinite(width_deg) or width_deg <= 0:
+        raise ValueError("Roughness window width must be finite and positive")
+    logger.info("Roughness from %s for %d points using %g° centred windows",
+                Path(land_cover_path).name, len(points.lats), width_deg)
+    class_to_roughness = _read_roughness_mapping(mapping_path)
+    cell = windows.Window(0, 0, 1, 1)
+    half = width_deg / 2
+    with rasterio.Env(GDAL_CACHEMAX=GDAL_CACHE_BYTES), rasterio.open(land_cover_path) as source:
+        _validate_land_cover_crs(source)
+        return np.asarray([
+            _average_tile(source, class_to_roughness, cell,
+                          from_origin(lon - half, lat + half, width_deg, width_deg))[0, 0]
+            for lat, lon in zip(points.lats, points.lons, strict=True)
+        ], dtype=np.float32)
+
+
+def _read_roughness_mapping(mapping_path: str | Path) -> dict[int, float]:
+    mapping = pd.read_csv(mapping_path, comment="#")
+    missing_columns = ROUGHNESS_MAPPING_COLUMNS.difference(mapping.columns)
+    if missing_columns:
+        raise ValueError(f"Roughness mapping is missing columns: {sorted(missing_columns)}")
+    if mapping["land_cover_category_id"].duplicated().any():
+        raise ValueError("Roughness mapping has duplicate land-cover class IDs")
+    class_to_roughness = dict(zip(mapping["land_cover_category_id"].astype(int), mapping["roughness_length_m"]))
+    values = np.asarray(list(class_to_roughness.values()), dtype=float)
+    if not np.isfinite(values).all() or (values <= 0).any():
+        raise ValueError("Roughness mapping values must be finite and positive")
+    return class_to_roughness
+
+
+def _validate_land_cover_crs(source) -> None:
+    if source.crs is None:
+        raise ValueError("Land-cover raster must define a CRS")
+    if source.crs.to_epsg() != 4326:
+        raise ValueError("Land-cover preparation requires an EPSG:4326 raster")
 
 
 def _average_tile(source, class_to_roughness, tile, destination_transform) -> np.ndarray:

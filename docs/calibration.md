@@ -106,10 +106,10 @@ station coordinates with hourly temporal track interpolation. Its east/north
 components are interpolated to each actual report time before taking magnitude.
 Observations are never interpolated, and model values are not extrapolated.
 
-Station roughness is taken from the containing production-grid cell,
-defaulting to 0.05 degrees. Only roughness is gridded; calibration creates no
-regional wind cubes or footprints. Point and grid calculations share the same
-timestep iterator, profile, surface conversion and failure handling.
+Station roughness is averaged over a square centred on each airport using the
+same land-cover sampling as the station hindcast. Set the width with
+`--roughness-resolution-deg` (default 10 arcseconds, about 0.00278°). Point and grid calculations
+share the same timestep iterator, profile, surface conversion and failure handling.
 
 ## Fit
 

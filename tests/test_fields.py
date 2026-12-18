@@ -48,31 +48,30 @@ def test_timestep_roundtrip_has_independent_time_axes(tmp_path, multi_trackset, 
     assert maps.data.attrs["profile_wind_level"] == "gradient"
 
 
-def test_station_winds_use_grid_schema_and_leave_unsampled_cells_missing(tmp_path, track_frame, grid):
-    from scripts.trackset_to_station_winds import _write_events
-
+def test_station_winds_store_only_paired_coordinates(tmp_path, track_frame):
     tracks = TrackSet(track_frame(), source="iris")
-    event_id, track = next(tracks.iter_tracks())
-    cell_ids = np.array([0, grid.nlon + 1])
-    fields = initialize_wind_fields(tmp_path / "stations.zarr", tracks, grid, sampled_cell_ids=cell_ids)
-    vectors = np.broadcast_to([[0.0, 3.0], [0.0, 4.0]], (len(track), 2, 2)).astype(np.float32)
-    lat_index, lon_index = np.unravel_index(cell_ids, grid.shape)
-    _write_events(
-        fields, [(event_id, track["time_utc"], track["year"].iloc[0], vectors)],
-        lat_index=lat_index, lon_index=lon_index,
-    )
+    grid = RegularGrid.from_bbox((119.5, 9.5, 121, 11), 0.25)
+    points = fields_module.PointCloud(grid.lats[:2], grid.lons[:2])
+    point_ids = np.array(["site-2", "site-1"])
+    fields = fields_module.initialize_point_wind_fields(tmp_path / "stations.zarr", tracks, points, point_ids=point_ids)
+    fields_module.compute_point_winds(tracks, fields)
+    gridded = initialize_wind_fields(tmp_path / "grid.zarr", tracks, grid)
+    compute_winds(tracks, grid, timestep_output=gridded)
 
     reopened = WindFieldSet.open(fields.path)
     reopened.require_complete()
-    np.testing.assert_array_equal(reopened.sampled_cell_ids, cell_ids)
-    with reopened.get_event(event_id) as event:
-        for component, name in enumerate(fields_module.VECTOR_VARIABLES):
-            assert event[name].dims == ("time", "lat", "lon")
-            values = event[name].isel(
-                lat=xr.DataArray(lat_index, dims="cell"), lon=xr.DataArray(lon_index, dims="cell"),
-            )
-            np.testing.assert_array_equal(values, vectors[:, component])
-            assert event[name].isel(lat=0, lon=1).isnull().all()
+    assert reopened.is_point
+    np.testing.assert_array_equal(reopened.points.lats, points.lats)
+    np.testing.assert_array_equal(reopened.points.lons, points.lons)
+    with reopened.get_event("storm-1") as event, gridded.get_event("storm-1") as reference:
+        assert event.lat.dims == event.lon.dims == ("point",)
+        assert event.sizes["point"] == 2
+        np.testing.assert_array_equal(event.point, point_ids)
+        indices = xr.DataArray([0, 1], dims="point")
+        for name in fields_module.VECTOR_VARIABLES:
+            assert event[name].dims == ("time", "point")
+            assert {"lat", "lon"} <= set(event[name].coords)
+            np.testing.assert_array_equal(event[name], reference[name].isel(lat=indices, lon=indices))
     with pytest.raises(ValueError, match="full-grid"):
         compute_footprints(reopened)
 

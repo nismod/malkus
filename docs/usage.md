@@ -220,21 +220,22 @@ The script searches each supplied bounding box for personal weather stations.
 It uses the latest local global IBTrACS catalogue, or the one supplied with
 `--tracks`, and requests each station's local dates when a storm was within
 `--radius` kilometres (200 by default). It interpolates between consecutive
-fixes up to 12 hours apart. Repeat `--bbox` to select separate areas, such as
-Réunion and Rodrigues. Use `--discover-only` to list stations, `--station-id`
+fixes up to 12 hours apart. Repeat `--bbox` to select separate areas in one
+archive. Use `--discover-only` to list stations, `--station-id`
 to limit them, and `--start` or `--end` to limit the dates.
 [Station search API](https://www.wunderground.com/pws-api/utility/search/near)
 [Station history API](https://developer.weather.com/docs/openapi/pws-historical-2-0/get-v2-pws-history-all)
 
 ```bash
-pixi run python scripts/fetch_weather_underground.py
-  --name reunion-rodrigues \
+pixi run python scripts/fetch_weather_underground.py \
+  --name mascarenes \
+  --bbox 57.28 -20.55 57.82 -19.90 \
   --bbox 55.15 -21.45 55.88 -20.81 \
   --bbox 63.30 -19.83 63.53 -19.62
 ```
 
 The archive name determines the directory. This command uses
-`data/in/observations/weather-underground/reunion-rodrigues/`.
+`data/in/observations/weather-underground/mascarenes/`.
 
 Rerun the same command to resume an interrupted fetch. The output folder
 records the latest settings in `fetch-args.json` and checkpoints station
@@ -243,25 +244,38 @@ recomputes the storm windows with the current settings and skips days already
 in `station-days/`. Changing `--radius` or the dates can reuse station discovery
 for the same bounds. Use `--refresh-stations` to scan those bounds again.
 
-## Run a station-only IBTrACS hindcast
+## Run an IBTrACS hindcast at points
 
-Pass `--station-observations` to `scripts/run_historic.sh` to save surface wind
-vectors at the grid cells nearest usable Weather Underground report coordinates.
-The hindcast uses the regional grid resolution and land-cover downscaling, and
-saves every model timestep for the selected IBTrACS storms at those cells.
-The Zarr store uses the same `WindFieldSet` schema as a full-grid run. It writes
-chunks only for the selected cells, and reads at other cells return `NaN`.
+Provide a CSV or Parquet table with unique `point_id` values and paired `lat`
+and `lon` coordinates inside the bounding box. The output is a `WindFieldSet`
+Zarr store with `(time, point)` vectors labelled by those IDs. Add `--land-cover`
+and `--roughness-mapping` to downscale using land cover. The centred roughness
+window defaults to 10 arcseconds and can be set with `--roughness-resolution-deg`.
 
 ```bash
-scripts/run_historic.sh --name mascarenes \
+pixi run python scripts/trackset_to_point_winds.py \
   --tracks data/in/tracks/global/source-ibtracs_epoch-2026_scenario-none_gcm-none/tracks.geoparquet \
+  --points points.csv \
+  --output data/out/mascarenes/wind_timeseries/points.zarr \
   --bbox 54.228516 -22.217920 64.973145 -18.333669 \
-  --grid-resolution 0.00309 \
-  --interp-temp-freq 5min \
-  --gradient-height-m 118.8414223113122 \
-  --max-cpus 8 \
-  --station-observations data/in/observations/weather-underground
+  --interp-temp-freq 5min
 ```
 
-The [Mascarenes validation notebook](../notebooks/mascarenes-wu-hindcast.ipynb)
-reads the resulting `data/out/mascarenes/wind_timeseries/ibtracs_none_none_2026_5min_stations.zarr`.
+### Prepare Weather Underground validation points
+
+Prepare a point table and a station-to-point mapping from the WU archive.
+Use the same bounding box for preparation and wind evaluation.
+
+```bash
+pixi run python scripts/prepare_wu_points.py \
+  --observations data/in/observations/weather-underground/mascarenes \
+  --bbox 54.228516 -22.217920 64.973145 -18.333669 \
+  --output-dir data/out/mascarenes/validation
+```
+
+Pass the resulting `points.parquet` to the point hindcast script. The
+[Mascarenes notebook](../notebooks/mascarenes-wu-hindcast.ipynb) and
+[Caribbean notebook](../notebooks/caribbean-wu-hindcast.ipynb) use
+`points.parquet` and `station_points.parquet` under their regional
+`validation/` directories. Their default Zarr stores are under
+`wind_timeseries/` and named `ibtracs_none_none_2026_5min_stations.zarr`.

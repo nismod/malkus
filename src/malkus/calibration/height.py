@@ -12,7 +12,7 @@ import pandas as pd
 import pyproj
 
 from malkus.hazard.fields import _iter_surface_vectors
-from malkus.hazard.grid.grid import PointCloud, RegularGrid
+from malkus.hazard.grid.grid import PointCloud
 from malkus.tracks.intensity import SAFFIR_SIMPSON_MIN_WIND_MS
 from malkus.tracks.source import WindSpeedReference
 from malkus.tracks.trackset import TrackSet
@@ -27,18 +27,6 @@ from .settings import CalibrationSettings
 logger = logging.getLogger(__name__)
 PAIR = ["event_id", "station_id"]
 RESPONSES = ("mean", "peak")
-
-
-def station_roughness(stations: pd.DataFrame, grid: RegularGrid, roughness: np.ndarray) -> pd.DataFrame:
-    """Assign the containing production cell's averaged roughness to each point."""
-
-    west, south, _, _ = grid.bbox
-    lat_index = np.clip(np.floor((stations.lat - south) / grid.resolution).astype(int), 0, grid.nlat - 1)
-    lon_index = np.clip(np.floor((stations.lon - west) / grid.resolution).astype(int), 0, grid.nlon - 1)
-    return stations.assign(
-        roughness_length_m=roughness[lat_index, lon_index],
-        grid_lat=grid.lats[lat_index], grid_lon=grid.lons[lon_index],
-    ).reset_index(drop=True)
 
 
 def _seconds(times) -> np.ndarray:

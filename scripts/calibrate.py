@@ -12,14 +12,15 @@ from pathlib import Path
 
 import numpy as np
 
-from malkus import RegularGrid, TrackSet
+from malkus import TrackSet
 from malkus.calibration.height import (
-    StationWindModel, calibrate, match_observations, station_roughness,
+    StationWindModel, calibrate, match_observations,
 )
+from malkus.hazard.grid.grid import PointCloud
 from malkus.calibration.isd import airport_stations, load_observations
 from malkus.calibration.settings import CalibrationSettings
 from malkus.tracks.intensity import SAFFIR_SIMPSON_MIN_WIND_KT
-from malkus.wind.downscale.roughness import roughness_from_land_cover
+from malkus.wind.downscale.roughness import DEFAULT_POINT_ROUGHNESS_WIDTH_DEG, roughness_at_points
 from malkus.wind.levels import validate_surf_to_grad
 
 
@@ -36,7 +37,8 @@ def parse_args():
                         default=land_cover_dir / "GWA4_ESA_WorldCover_2021_50m.tif")
     parser.add_argument("--roughness-mapping", type=Path,
                         default=land_cover_dir / "land_cover_to_surface_roughness.csv")
-    parser.add_argument("--roughness-resolution-deg", type=float, default=0.05)
+    parser.add_argument("--roughness-resolution-deg", type=float, default=DEFAULT_POINT_ROUGHNESS_WIDTH_DEG,
+                        help="Width in degrees of the roughness window centred on each airport (default: 10 arcseconds)")
     parser.add_argument("--h-values", nargs="+", type=float, help="Candidate heights in metres (default: 10–2000, log spaced)")
     parser.add_argument("--max-cpus", type=int, default=1,
                         help="Maximum worker processes for the candidate height scan (default: 1)")
@@ -103,6 +105,7 @@ def main() -> int:
         "status": "running", "started_utc": datetime.now(timezone.utc).isoformat(),
         "settings": asdict(settings), "candidate_heights_m": args.heights.tolist(),
         "bbox": list(args.bbox), "roughness_resolution_deg": args.roughness_resolution_deg,
+        "roughness_sampling": "point_centred",
         "inputs": {name: str(getattr(args, name).resolve()) for name in (
             "tracks", "land_cover", "roughness_mapping", "cache_dir",
         )},
@@ -126,9 +129,11 @@ def main() -> int:
         )
         if stations.empty:
             raise ValueError("No airport stations overlap the selected region and dates")
-        grid = RegularGrid.from_bbox(tuple(args.bbox), args.roughness_resolution_deg)
-        roughness = roughness_from_land_cover(args.land_cover, args.roughness_mapping, grid)
-        stations = station_roughness(stations, grid, roughness)
+        points = PointCloud(stations.lat.to_numpy(), stations.lon.to_numpy())
+        roughness = roughness_at_points(
+            args.land_cover, args.roughness_mapping, points, width_deg=args.roughness_resolution_deg,
+        )
+        stations = stations.assign(roughness_length_m=roughness)
         stations.to_csv(args.output_dir / "stations.csv", index=False)
         logging.info("Preparing %d historic events and %d airport stations", len(tracks.track_ids), len(stations))
         model = StationWindModel.from_trackset(tracks, stations, settings)

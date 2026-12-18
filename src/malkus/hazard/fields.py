@@ -52,9 +52,9 @@ _WIND_WORKER: Callable | None = None
 class WindFieldSet:
     """Disk-backed surface vectors with independent event time axes.
 
-    The root dataset is an event/year/completion catalogue. Event vectors have
-    dimensions (time, lat, lon) in indexed groups, allowing arbitrary track IDs.
-    Stores sampled at selected cells use NaN for unsampled vectors.
+    The root dataset is an event/year/completion catalogue. Indexed event
+    groups store vectors on (time, lat, lon) or on (time, point) with paired
+    latitude and longitude coordinates.
     """
 
     path: Path
@@ -76,7 +76,12 @@ class WindFieldSet:
             raise ValueError("Invalid wind timestep catalogue")
         if data["computed"].dims != ("event",) or data["year"].dims != ("event",):
             raise ValueError("computed and year must have dimension (event,)")
-        if "grid_resolution_deg" not in data.attrs:
+        if "point" in data.dims:
+            if any(data[name].dims != ("point",) for name in ("point", "lat", "lon")) or not data.sizes["point"]:
+                raise ValueError("Point wind timesteps require paired point coordinates")
+        elif "sampled_cell_ids" in data.attrs:
+            raise ValueError("Rerun the station hindcast to create a point timestep store")
+        elif "grid_resolution_deg" not in data.attrs:
             raise ValueError("Wind timestep catalogue is missing grid_resolution_deg")
         return instance
 
@@ -90,14 +95,29 @@ class WindFieldSet:
 
     @cached_property
     def grid(self) -> RegularGrid:
+        if self.is_point:
+            raise ValueError("Point wind timesteps have no regular grid")
         return _grid_from_dataset(self.data)
 
     @cached_property
-    def sampled_cell_ids(self) -> np.ndarray | None:
-        """Return sampled flat grid indices, or None for a full grid."""
+    def is_point(self) -> bool:
+        """Whether event vectors use paired points instead of a regular grid."""
 
-        cell_ids = self.data.attrs.get("sampled_cell_ids")
-        return None if cell_ids is None else np.asarray(cell_ids, dtype=np.int64)
+        return "point" in self.data.dims
+
+    @cached_property
+    def points(self) -> PointCloud:
+        if not self.is_point:
+            raise ValueError("Expected a point wind timestep store")
+        with self.data as data:
+            return PointCloud(data["lat"].values, data["lon"].values)
+
+    @cached_property
+    def point_ids(self) -> np.ndarray:
+        if not self.is_point:
+            raise ValueError("Expected a point wind timestep store")
+        with self.data as data:
+            return data["point"].values
 
     @cached_property
     def _event_indices(self) -> dict[str, int]:
@@ -125,9 +145,10 @@ class WindFieldSet:
             self.path, group=f"events/{index}", consolidated=False,
             mask_and_scale=False, chunks=None,
         )
+        dims = ("time", "point") if self.is_point else ("time", "lat", "lon")
         for name in VECTOR_VARIABLES:
-            if name not in event or event[name].dims != ("time", "lat", "lon"):
-                raise ValueError(f"{name} must have dimensions (time, lat, lon)")
+            if name not in event or event[name].dims != dims:
+                raise ValueError(f"{name} must have dimensions {dims}")
         if event.attrs.get("wind_level") != "surface" or event.attrs.get("wind_speed_reference") != "earth_relative":
             raise ValueError("Event vectors must be earth-relative surface winds")
         times = event["time"].values
@@ -135,8 +156,11 @@ class WindFieldSet:
             raise ValueError("Event times must be non-empty UTC datetimes")
         if (np.diff(times) <= np.timedelta64(0, "ns")).any():
             raise ValueError("Event times must be strictly increasing")
-        if not np.array_equal(event["lat"].values, self.grid.lats) or not np.array_equal(event["lon"].values, self.grid.lons):
-            raise ValueError("Event grid does not match the wind catalogue")
+        locations = self.points if self.is_point else self.grid
+        if not np.array_equal(event["lat"].values, locations.lats) or not np.array_equal(event["lon"].values, locations.lons):
+            raise ValueError("Event locations do not match the wind catalogue")
+        if self.is_point and not np.array_equal(event["point"].values, self.point_ids):
+            raise ValueError("Event point IDs do not match the wind catalogue")
         return event
 
 
@@ -146,29 +170,51 @@ def initialize_wind_fields(
     grid: RegularGrid,
     *,
     metadata: dict[str, Any] | None = None,
-    sampled_cell_ids: np.ndarray | None = None,
 ) -> WindFieldSet:
-    """Create a new timestep store, optionally declaring a subset of sampled cells."""
+    """Create a new gridded timestep store."""
 
+    return _initialize_wind_fields(
+        path, trackset, {"lat": grid.lats, "lon": grid.lons},
+        {**(metadata or {}), "grid_resolution_deg": grid.resolution},
+    )
+
+
+def initialize_point_wind_fields(
+    path: str | Path,
+    trackset: TrackSet,
+    points: PointCloud,
+    *,
+    point_ids: np.ndarray,
+    metadata: dict[str, Any] | None = None,
+) -> WindFieldSet:
+    """Create a new timestep store at paired latitude and longitude coordinates."""
+
+    if not len(points.lats):
+        raise ValueError("A point timestep store requires at least one point")
+    ids = pd.Index(point_ids, dtype="string")
+    if len(ids) != len(points.lats) or ids.hasnans or not ids.is_unique or (ids.str.strip() == "").any():
+        raise ValueError("Point IDs must be unique and nonempty, with one per location")
+    return _initialize_wind_fields(
+        path, trackset, {
+            "point": _unicode_array(ids.to_numpy(dtype=str)), "lat": ("point", points.lats),
+            "lon": ("point", points.lons),
+        },
+        metadata or {},
+    )
+
+
+def _initialize_wind_fields(path, trackset, spatial_coords, metadata) -> WindFieldSet:
     event_ids, years = _event_metadata(trackset)
-    attrs = {**trackset.footprint_metadata, **(metadata or {})}
-    if sampled_cell_ids is not None:
-        cell_ids = np.asarray(sampled_cell_ids)
-        if (cell_ids.ndim != 1 or not len(cell_ids) or cell_ids.dtype.kind not in "iu"
-                or (cell_ids < 0).any() or (cell_ids >= grid.nlat * grid.nlon).any()):
-            raise ValueError("Sampled cell IDs must be nonempty, one-dimensional grid indices")
-        attrs["sampled_cell_ids"] = np.unique(cell_ids).tolist()
     data = xr.Dataset(
         {"computed": ("event", np.zeros(len(event_ids), dtype=bool))},
         coords={
             "event": _unicode_array(event_ids), "year": ("event", years),
-            "lat": grid.lats, "lon": grid.lons,
+            **spatial_coords,
         },
         attrs={
-            **attrs,
+            **trackset.footprint_metadata, **metadata,
             "wind_field_format": FIELD_FORMAT,
             "input_wind_level": trackset.wind_level.value,
-            "grid_resolution_deg": grid.resolution,
             "wind_level": "surface", "wind_speed_reference": "earth_relative",
         },
     )
@@ -178,6 +224,82 @@ def initialize_wind_fields(
     )
     zarr.open_group(path, mode="r+").create_group("events")
     return WindFieldSet.open(path)
+
+
+def compute_point_winds(
+    trackset: TrackSet,
+    output: WindFieldSet,
+    *,
+    surface_factors: np.ndarray | None = None,
+    profile: WindProfile = holland_1980,
+    surf_to_grad: float = DEFAULT_SURF_TO_GRAD,
+    interpolation_frequency: str = "1h",
+    n_workers: int = 1,
+    show_progress: bool = False,
+) -> WindFieldSet:
+    """Evaluate surface wind time series into an empty point store."""
+
+    _check_worker_counts(n_workers, 1)
+    validate_surf_to_grad(surf_to_grad)
+    if not isinstance(profile, WindProfile):
+        raise TypeError("profile must be a WindProfile declaring its wind_level")
+    points = output.points
+    event_ids, years = _event_metadata(trackset)
+    with output.data as data:
+        if not np.array_equal(data["event"].values, event_ids) or not np.array_equal(data["year"].values, years):
+            raise ValueError("The point store event catalogue must match the requested tracks")
+        if data["computed"].values.any():
+            raise ValueError("The point store already contains computed events")
+    factors = None
+    if surface_factors is not None:
+        factors = np.asarray(surface_factors, dtype=np.float32)
+        if factors.shape != points.lats.shape or not np.isfinite(factors).all() or (factors < 0).any():
+            raise ValueError("Point surface factors must be finite and non-negative, with one per location")
+        if profile.wind_level == WindLevel.SURFACE:
+            raise ValueError("Surface-native profiles cannot use gradient-to-surface downscaling")
+    reference = trackset.require_wind_speed_reference()
+    root = zarr.open_group(output.path, mode="r+")
+    root.attrs.update({
+        "wind_profile": profile.name, "input_wind_speed_reference": reference.value,
+        "surf_to_grad": surf_to_grad, "interpolation_frequency": interpolation_frequency,
+    })
+    worker = partial(
+        _evaluate_point_event, points=points, factors=factors, frequency=interpolation_frequency,
+        evaluator=partial(
+            evaluate_at_points, profile=profile, wind_level=trackset.wind_level,
+            wind_speed_reference=reference, surf_to_grad=surf_to_grad, return_components=True,
+        ),
+    )
+    jobs = trackset.iter_tracks()
+    workers = min(n_workers, len(event_ids))
+    if workers <= 1:
+        _write_point_events(output, root, map(worker, jobs), show_progress=show_progress)
+    else:
+        with mp.get_context("spawn").Pool(workers, initializer=_initialize_wind_worker, initargs=(worker,)) as pool:
+            _write_point_events(output, root, pool.imap_unordered(_run_wind_job, jobs), show_progress=show_progress)
+    output.require_complete()
+    return output
+
+
+def _evaluate_point_event(job, *, points, factors, evaluator, frequency):
+    event_id, track = job
+    track = derive_track_motion(interpolate_track(track, frequency))
+    vectors = np.stack(list(_iter_surface_vectors(track, points, evaluator, factors, 1_000_000)))
+    return event_id, track["time_utc"], track["year"].iloc[0], vectors
+
+
+def _write_point_events(output, root, results, *, show_progress):
+    attrs = dict(root.attrs)
+    for event_id, times, year, vectors in tqdm(
+        results, total=len(output.event_ids), desc="Evaluating point winds", unit="storm", disable=not show_progress,
+    ):
+        index = output._event_indices[event_id]
+        group = _initialize_event_vectors(
+            root, index, event_id, output.points, time_utc=times, year=year, attrs=attrs, point_ids=output.point_ids,
+        )
+        for component, name in enumerate(VECTOR_VARIABLES):
+            group[name][:] = vectors[:, component, :]
+        root["computed"][index] = True
 
 
 def compute_winds(
@@ -253,7 +375,7 @@ def compute_winds(
         raise ValueError("output must be an initialized Zarr WindFootprintSet")
     if timestep_output is not None and not isinstance(timestep_output, WindFieldSet):
         raise ValueError("timestep_output must be an initialized Zarr WindFieldSet")
-    if timestep_output is not None and timestep_output.sampled_cell_ids is not None:
+    if timestep_output is not None and timestep_output.is_point:
         raise ValueError("Wind footprint computation requires a full-grid timestep store")
     if output is not None and timestep_output is not None and Path(output.path).resolve() == Path(timestep_output.path).resolve():
         raise ValueError("Footprints and timesteps must use different output paths")
@@ -335,23 +457,34 @@ def _run_wind_job(job):
 
 
 def _initialize_event_vectors(
-    root: zarr.Group, index: int, event_id: str, grid: RegularGrid, *,
-    time_utc: pd.Series | pd.DatetimeIndex, year: int, attrs: dict[str, Any], sampled: bool = False,
+    root: zarr.Group, index: int, event_id: str, locations: RegularGrid | PointCloud, *,
+    time_utc: pd.Series | pd.DatetimeIndex, year: int, attrs: dict[str, Any], point_ids: np.ndarray | None = None,
 ) -> zarr.Group:
     times = pd.DatetimeIndex(time_utc).as_unit("ns").asi8
     group = root["events"].create_group(str(index), overwrite=True)
     group.attrs.update({**attrs, "track_id": str(event_id), "year": int(year)})
     _write_coordinate(group, "time", times, ["time"])
     group["time"].attrs.update({"units": "nanoseconds since 1970-01-01", "calendar": "proleptic_gregorian", "timezone": "UTC"})
-    _write_coordinate(group, "lat", grid.lats, ["lat"])
-    _write_coordinate(group, "lon", grid.lons, ["lon"])
-    chunks = (len(times), 1, 1) if sampled else (1, min(grid.nlat, 256), min(grid.nlon, 256))
+    is_point = isinstance(locations, PointCloud)
+    if is_point:
+        npoint = len(locations.lats)
+        _write_coordinate(group, "point", point_ids, ["point"])
+        shape = (len(times), npoint)
+        chunks = (min(len(times), 256), min(npoint, 64))
+        dims = ["time", "point"]
+    else:
+        shape = (len(times), *locations.shape)
+        chunks = (1, min(locations.nlat, 256), min(locations.nlon, 256))
+        dims = ["time", "lat", "lon"]
+    _write_coordinate(group, "lat", locations.lats, ["point"] if is_point else ["lat"])
+    _write_coordinate(group, "lon", locations.lons, ["point"] if is_point else ["lon"])
     for name in VECTOR_VARIABLES:
         array = group.create_dataset(
-            name, shape=(len(times), *grid.shape), chunks=chunks,
-            dtype="float32", fill_value=np.nan if sampled else 0.0,
+            name, shape=shape, chunks=chunks, dtype="float32", fill_value=np.nan if is_point else 0.0,
         )
-        array.attrs.update({"_ARRAY_DIMENSIONS": ["time", "lat", "lon"], "units": "m s-1"})
+        array.attrs.update({"_ARRAY_DIMENSIONS": dims, "units": "m s-1"})
+        if is_point:
+            array.attrs["coordinates"] = "lat lon"
     return group
 
 
